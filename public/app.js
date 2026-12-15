@@ -859,7 +859,7 @@ let skyRefresh = null;
 function lanternSky() {
   const wrap = h('section', { class: 'sky', 'aria-labelledby': 'sky-title' });
   const svgNS = 'http://www.w3.org/2000/svg';
-  const narrow = innerWidth < 760;
+  const narrow = matchMedia('(max-width: 759px)').matches;
   const W = narrow ? 400 : 600, H = narrow ? 320 : 250;
   const el = (tag, attrs) => { const n = document.createElementNS(svgNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
   const status = h('p', { class: 'sky-status', 'aria-live': 'polite' }, 'Lighting the lanterns…');
@@ -938,7 +938,13 @@ function lanternSky() {
   const load = () => api('/api/sky').then(draw).catch(() => { status.textContent = 'The sky couldn’t load right now.'; });
   load();
   skyRefresh = load;
-  onLeave(() => { if (skyRefresh === load) skyRefresh = null; });
+  // Rotating a phone or resizing across the phone breakpoint redraws the sky at the right shape.
+  const mq = matchMedia('(max-width: 759px)');
+  let t;
+  const onBreakpoint = () => { clearTimeout(t); t = setTimeout(() => { if (wrap.isConnected && mq.matches !== narrow) wrap.replaceWith(lanternSky()); }, 150); };
+  mq.addEventListener('change', onBreakpoint);
+  window.addEventListener('resize', onBreakpoint);
+  onLeave(() => { mq.removeEventListener('change', onBreakpoint); window.removeEventListener('resize', onBreakpoint); clearTimeout(t); if (skyRefresh === load) skyRefresh = null; });
   return wrap;
 }
 
