@@ -612,7 +612,7 @@ route('GET', '/api/sky', async ({ me }) => {
 route('GET', '/api/trends', async ({ me }) => {
   // (online list below is only shared with signed-in members who haven't hidden their status)
   const tagCounts = new Map();
-  for (const r of await all('SELECT p.body FROM posts p JOIN users u ON u.id = p.user_id WHERE p.created_at > ? AND p.body LIKE ? AND (p.anon = 1 OR u.banned = 0) ORDER BY p.id DESC LIMIT 2000', [now() - 7 * 864e5, '%#%']))
+  for (const r of await all(`SELECT p.body FROM posts p JOIN users u ON u.id = p.user_id WHERE p.created_at > ? AND p.body LIKE ? AND ${VISIBLE} ORDER BY p.id DESC LIMIT 2000`, [now() - 7 * 864e5, '%#%', me?.id ?? 0]))
     for (const t of new Set(extractTags(r.body))) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
   const trending = [...tagCounts].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([tag, count]) => ({ tag, count }));
   const stats = await get(`SELECT (SELECT COUNT(*) FROM users WHERE banned = 0) AS members,

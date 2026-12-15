@@ -1,3 +1,4 @@
+import { MOODS } from './moods.js';
 // Asiaras front end — plain JS modules, no build step.
 const SITE = 'Asiaras';
 // Make append/prepend skip null/false so conditional children never print "null".
@@ -120,6 +121,8 @@ function ago(ms) {
   const d = new Date(ms), n = new Date();
   return `${MONTHS[d.getMonth()]} ${d.getDate()}${d.getFullYear() !== n.getFullYear() ? ', ' + d.getFullYear() : ''}`;
 }
+function agoPhrase(ms) { const a = ago(ms); return a === 'now' ? 'just now' : /\d[smhd]$/.test(a) ? a + ' ago' : 'on ' + a; }
+function partOfDay() { const hr = new Date().getHours(); return hr >= 5 && hr < 12 ? 'This morning' : hr >= 12 && hr < 18 ? 'This afternoon' : 'Tonight'; }
 function fullTime(ms) {
   const d = new Date(ms);
   return `${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
@@ -202,14 +205,9 @@ async function flatten(dataUrl) {
   throw new Error('That image is too large.');
 }
 
-// ---------- moods (Asiaras-only) ----------
-const MOODS = {
-  glowing: { label: 'Glowing', color: '#ffb547' }, chill: { label: 'Chill', color: '#2dd4bf' },
-  hyped: { label: 'Hyped', color: '#ff7a45' }, soft: { label: 'Soft', color: '#f472b6' },
-  blue: { label: 'Blue', color: '#60a5fa' }, fired: { label: 'Fired up', color: '#ef4444' },
-  curious: { label: 'Curious', color: '#a78bfa' }, latenight: { label: 'Late-night', color: '#818cf8' },
-};
-const moodChip = (m, extra = {}) => (MOODS[m] ? h('span', { class: 'mood-chip', style: { '--mood': MOODS[m].color }, ...extra }, h('i', { 'aria-hidden': 'true' }), MOODS[m].label) : null);
+// ---------- moods (Asiaras-only; colours tested for contrast in test/contrast.test.mjs) ----------
+const moodVars = (m) => ({ '--mood': MOODS[m].color, '--mood-day': MOODS[m].day, '--mood-night': MOODS[m].night });
+const moodChip = (m, extra = {}) => (MOODS[m] ? h('span', { class: 'mood-chip', style: moodVars(m), ...extra }, h('i', { 'aria-hidden': 'true' }), MOODS[m].label) : null);
 
 // ---------- state ----------
 const state = { me: null, trends: null, suggest: [], route: { name: 'home' }, mood: '' };
@@ -308,7 +306,7 @@ const isActive = (key) => {
   if (key === 'profile') return r.name === 'profile' && state.me && r.user?.toLowerCase() === state.me.username.toLowerCase();
   return r.name === key || (key === 'messages' && r.name === 'chat');
 };
-const badge = (n) => (n ? h('span', { class: 'dot', 'aria-label': `${n} new` }, n > 99 ? '99+' : String(n)) : null);
+const badge = (n) => (n ? [h('span', { class: 'dot', 'aria-hidden': 'true' }, n > 99 ? '99+' : String(n)), h('span', { class: 'sr-only' }, `, ${n} new`)] : null);
 
 function renderTopbar() {
   const bar = clear($('#topbar'));
@@ -428,7 +426,7 @@ function renderSide() {
   const online = t?.online || [];
   side.append(h('section', { class: 'card' },
     h('h2', null, icon('sparkle'), 'Online now', state.me ? h('span', { class: 'pill', style: { marginLeft: 'auto' } }, String(online.length)) : null),
-    !state.me ? h('p', { class: 'online-empty' }, h('a', { class: 'link', href: '#/login' }, 'Log in'), ' to see who’s around.') : online.length ? h('div', { class: 'online' }, online.slice(0, 12).map((u) => h('a', { href: '#/u/' + u.username, title: u.display_name, 'aria-label': `${u.display_name}, online` }, avatar(u, 56))))
+    !state.me ? h('p', { class: 'online-empty' }, h('a', { class: 'link', href: '#/login' }, 'Log in'), ' to see who’s around.') : online.length ? h('div', { class: 'online' }, online.slice(0, 12).map((u) => h('a', { href: '#/u/' + u.username, 'aria-label': `${u.display_name}, online` }, avatar(u, 56), h('span', { class: 'oname', 'aria-hidden': 'true' }, u.display_name.split(' ')[0]))))
       : h('p', { class: 'online-empty' }, 'Quiet right now. Be the one who shows up.')));
   const trends = t?.trending || [];
   if (trends.length && state.route.name !== 'explore') side.append(h('section', { class: 'card' },
@@ -861,7 +859,8 @@ let skyRefresh = null;
 function lanternSky() {
   const wrap = h('section', { class: 'sky', 'aria-labelledby': 'sky-title' });
   const svgNS = 'http://www.w3.org/2000/svg';
-  const W = 600, H = 250;
+  const narrow = innerWidth < 760;
+  const W = narrow ? 400 : 600, H = narrow ? 320 : 250;
   const el = (tag, attrs) => { const n = document.createElementNS(svgNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
   const status = h('p', { class: 'sky-status', 'aria-live': 'polite' }, 'Lighting the lanterns…');
   const head = h('div', { class: 'sky-head' }, h('h2', { id: 'sky-title' }, 'Lantern Sky'), status);
@@ -874,7 +873,7 @@ function lanternSky() {
   // time axis
   const axis = el('g', { class: 'sky-axis', 'aria-hidden': 'true' });
   axis.append(el('line', { x1: 30, y1: H - 14, x2: W - 30, y2: H - 14 }));
-  for (const [x, label, anchor] of [[30, 'earlier', 'start'], [W - 30, 'now', 'end']]) { const t = el('text', { x, y: H - 3, 'text-anchor': anchor }); t.textContent = label; axis.append(t); }
+  for (const [x, label, anchor] of [[30, 'earlier', 'start'], [W - 30, 'now', 'end']]) { const t = el('text', { x, y: H - 2, 'text-anchor': anchor, 'font-size': narrow ? 14 : 11 }); t.textContent = label; axis.append(t); }
   svg.append(axis);
   const layer = el('g', {});
   svg.append(layer);
@@ -890,14 +889,15 @@ function lanternSky() {
     if (e.key === 'Home') { e.preventDefault(); focusAt(0); }
     if (e.key === 'End') { e.preventDefault(); focusAt(lanternEls.length - 1); }
   });
-  const setMood = (m) => { location.hash = m ? '#/?mood=' + m : '#/'; };
+  const setMood = (m) => { const q = [state.route.tab === 'following' ? 'tab=following' : '', m ? 'mood=' + m : ''].filter(Boolean).join('&'); location.hash = q ? '#/?' + q : '#/'; };
   const draw = ({ lanterns, moods, total }) => {
     clear(layer); clear(bar); lanternEls = [];
     if (!lanterns.length) {
       const t = el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', class: 'sky-empty' }); t.textContent = 'The sky is dark. Light the first lantern.';
       layer.append(t);
     }
-    status.textContent = total ? `${plural(total, 'lantern')} from the last 24 hours${total > lanterns.length ? `, showing the newest ${lanterns.length}` : ''}.` : 'No lanterns yet today.';
+    const inMood = state.mood ? (moods[state.mood] || 0) : 0;
+    status.textContent = !total ? 'No lanterns yet today.' : state.mood ? `${inMood} of ${plural(total, 'lantern')} feel ${MOODS[state.mood].label.toLowerCase()} today.` : `${plural(total, 'lantern')} from the last 24 hours${total > lanterns.length ? `, showing the newest ${lanterns.length}` : ''}.`;
     const maxGlow = Math.max(4, ...lanterns.map((l) => l.glow));
     const ordered = [...lanterns].sort((a, b) => a.created_at - b.created_at);
     const n = ordered.length;
@@ -911,7 +911,7 @@ function lanternSky() {
       const m = MOODS[l.mood];
       const dim = state.mood && l.mood !== state.mood;
       const a = el('a', { href: '#/p/' + l.id, class: 'lantern' + (dim ? ' dim' : ''), tabindex: i === n - 1 ? '0' : '-1', style: `--c:${m?.color || '#ffb547'};animation-delay:-${(jitter * 6).toFixed(2)}s`,
-        'aria-label': `${m ? m.label + ' lantern' : 'Lantern'} by ${l.who}, ${ago(l.created_at)} ago${l.glow ? ', warmth ' + l.glow : ''}: ${l.snippet}` });
+        'aria-label': `${m ? m.label + ' lantern' : 'Lantern'} by ${l.who}, ${agoPhrase(l.created_at)}${l.glow ? ', warmth ' + l.glow : ''}: ${l.snippet}` });
       const g = el('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${s.toFixed(2)})` });
       g.append(el('circle', { r: 28, class: 'hit' }), el('circle', { r: 20, fill: 'url(#lglow)', class: 'halo' }),
         el('line', { x1: 0, y1: 11, x2: 0, y2: 20, class: 'string' }),
@@ -931,7 +931,7 @@ function lanternSky() {
       h('button', { type: 'button', class: 'mchip' + (!state.mood ? ' on' : ''), 'aria-pressed': String(!state.mood), 'data-mood': '', onclick: () => setMood('') }, 'All moods'),
       Object.entries(MOODS).map(([k, m]) => h('button', { type: 'button', class: 'mchip' + (state.mood === k ? ' on' : ''), 'aria-pressed': String(state.mood === k), 'data-mood': k, style: { '--mood': m.color }, onclick: () => setMood(state.mood === k ? '' : k) },
         h('i', { 'aria-hidden': 'true' }), m.label, moods[k] ? h('small', null, String(moods[k])) : null)));
-    bar.append(h('div', { class: 'moodline' }, h('b', null, counted ? `Tonight feels ${MOODS[top[0]].label.toLowerCase()}` : 'No moods yet tonight'), counted ? strip : null), chips);
+    bar.append(h('div', { class: 'moodline' }, h('b', null, counted ? `${partOfDay()} feels ${MOODS[top[0]].label.toLowerCase()}` : `No moods yet ${partOfDay().toLowerCase().replace('this ', 'this ')}`), counted ? strip : null), chips);
   };
   const load = () => api('/api/sky').then(draw).catch(() => { status.textContent = 'The sky couldn’t load right now.'; });
   load();
@@ -941,9 +941,9 @@ function lanternSky() {
 }
 
 function viewHome(main) {
-  const tab = state.me && localStorage.getItem('homeTab') === 'following' ? 'following' : 'foryou';
-  const setTab = (t) => (e) => { e.preventDefault(); localStorage.setItem('homeTab', t); render(); };
-  main.append(colhead({ tabs: [['Buzzing', '#/', tab === 'foryou', setTab('foryou')], ...(state.me ? [['Following', '#/', tab === 'following', setTab('following')]] : [])] }));
+  const tab = state.me && state.route.tab === 'following' ? 'following' : 'foryou';
+  const moodQ = state.mood ? 'mood=' + state.mood : '';
+  main.append(colhead({ tabs: [['Buzzing', moodQ ? '#/?' + moodQ : '#/', tab === 'foryou'], ...(state.me ? [['Following', '#/?tab=following' + (moodQ ? '&' + moodQ : ''), tab === 'following']] : [])] }));
   main.append(lanternSky());
   if (state.refocusMood !== undefined) { const m = state.refocusMood; state.refocusMood = undefined; setTimeout(() => document.querySelector(`.mchip[data-mood="${m}"]`)?.focus(), 400); }
   const strip = onlineStrip(); if (strip) main.append(strip);
@@ -1434,7 +1434,7 @@ function parseRoute() {
   const parts = path.split('/').filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const params = new URLSearchParams(qs);
   const [a, b, c] = parts;
-  if (!a) { const mood = MOODS[params.get('mood')] ? params.get('mood') : ''; return { name: 'home', mood }; }
+  if (!a) { const mood = MOODS[params.get('mood')] ? params.get('mood') : ''; return { name: 'home', mood, tab: params.get('tab') === 'following' ? 'following' : 'foryou' }; }
   if (a === 'explore') return { name: 'explore', params };
   if (a === 'tag' && b) return { name: 'explore', params: new URLSearchParams({ q: '#' + b }) };
   if (a === 'notifications') return { name: 'notifications', tab: b };
