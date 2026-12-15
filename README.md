@@ -4,7 +4,7 @@ A free community social network with a "night market" look (plum night theme, cr
 
 ## What makes it different
 
-- **Lantern Sky.** The top of the home page is a live night sky. Every post from the last 24 hours floats as a lantern: its colour is the post's mood, and the more warmth it gets, the higher it rises. Click a lantern to open the post, and use the mood chips to filter the feed ("Tonight feels chill").
+- **Night City.** The top of the home page is a neon city skyline at night. Every post from the last 24 hours lights up a window in its mood colour; warmer posts sit on higher floors, older posts on the left and newer on the right. The three hottest posts become glowing neon signs on the rooftops. Click a window or sign to open the post, and use the mood chips to filter the feed ("Tonight the city feels chill").
 - **Moods.** Tag any post as Glowing, Chill, Hyped, Soft, Blue, Fired up, Curious or Late-night.
 - **Glow, Pass, Keep.** Our own reactions: Glow (light up a post), Pass (share it with your followers) and Keep (save it privately).
 - **Mask mode.** Post or reply anonymously, with privacy enforced by the server and covered by automated tests.

@@ -893,77 +893,140 @@ function onlineStrip() {
   return h('section', { class: 'card online-strip', 'aria-label': 'Online now' },
     h('div', { class: 'strip' + (online.length < 4 ? ' few' : '') }, online.map((u) => h('a', { href: '#/u/' + u.username, title: u.display_name }, avatar(u, online.length < 4 ? 40 : 54), h('span', null, u.display_name.split(' ')[0])))));
 }
-// The Lantern Sky: posts from the last 24 hours float up as lanterns.
-// Colour = mood, height and size = warmth (glows, passes, replies), oldest on the left → newest on the right.
+// Night City: the last 24 hours of posts as a neon skyline.
+// Every post lights a window (colour = mood). Warmer posts (glows, passes, replies) sit on higher floors,
+// older posts on the left, newer on the right. The three warmest posts become neon signs on the rooftops.
 let skyRefresh = null;
-function lanternSky() {
-  const wrap = h('section', { class: 'sky', 'aria-labelledby': 'sky-title' });
+function nightCity() {
+  const wrap = h('section', { class: 'sky city', 'aria-labelledby': 'sky-title' });
   const svgNS = 'http://www.w3.org/2000/svg';
   const narrow = matchMedia('(max-width: 759px)').matches;
-  const W = narrow ? 400 : 600, H = narrow ? 320 : 250;
+  const W = narrow ? 400 : 600, H = narrow ? 340 : 270;
   const el = (tag, attrs) => { const n = document.createElementNS(svgNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
-  const status = h('p', { class: 'sky-status', 'aria-live': 'polite' }, 'Lighting the lanterns…');
-  const head = h('div', { class: 'sky-head' }, h('h2', { id: 'sky-title' }, 'Lantern Sky'), status);
-  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'sky-svg', role: 'group', 'aria-label': 'Lanterns. Use the arrow keys to move between them and Enter to open one.' });
+  const status = h('p', { class: 'sky-status', 'aria-live': 'polite' }, 'Switching on the city lights…');
+  const head = h('div', { class: 'sky-head' }, h('h2', { id: 'sky-title' }, 'Night City'), status);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'sky-svg', role: 'group', 'aria-label': 'Lit windows, one per post. Use the arrow keys to move between them and Enter to open one.' });
   const defs = el('defs', {});
-  defs.innerHTML = '<radialGradient id="lglow"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".45" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>';
+  defs.innerHTML = `
+    <linearGradient id="bldg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a1d45"/><stop offset="1" stop-color="#130c22"/></linearGradient>
+    <linearGradient id="far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a2560" stop-opacity=".55"/><stop offset="1" stop-color="#1a1030" stop-opacity=".2"/></linearGradient>
+    <linearGradient id="street" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff4d8d" stop-opacity=".35"/><stop offset="1" stop-color="#ff4d8d" stop-opacity="0"/></linearGradient>
+    <filter id="neon" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`;
   svg.append(defs);
-  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (let i = 0; i < 50; i++) svg.append(el('circle', { cx: (rnd() * W).toFixed(1), cy: (rnd() * H * 0.78).toFixed(1), r: (rnd() * 1.1 + 0.3).toFixed(2), class: 'star', style: `animation-delay:${(rnd() * 4).toFixed(2)}s` }));
-  // time axis
+  // deterministic randomness so the skyline doesn't jump around between refreshes
+  let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 34; i++) svg.append(el('circle', { cx: (rnd() * W).toFixed(1), cy: (rnd() * H * 0.35).toFixed(1), r: (rnd() * 0.9 + 0.3).toFixed(2), class: 'star', style: `animation-delay:${(rnd() * 4).toFixed(2)}s` }));
+  svg.append(el('circle', { cx: W - 70, cy: 42, r: 16, class: 'moon' }));
+  const streetY = H - 26;
+  // far skyline silhouettes
+  const far = el('g', { 'aria-hidden': 'true' });
+  for (let x = -10; x < W; ) { const w = 22 + rnd() * 34, top = streetY - 70 - rnd() * 90; far.append(el('rect', { x: x.toFixed(1), y: top.toFixed(1), width: w.toFixed(1), height: (streetY - top).toFixed(1), fill: 'url(#far)' })); x += w + 2; }
+  svg.append(far);
+  // main buildings: a grid of window cells
+  const B = narrow ? 5 : 8, COLS = 2, CELL = narrow ? 26 : 22, PAD = narrow ? 6 : 5, ROWS = narrow ? 7 : 7;
+  const gap = (W - 24 - B * (COLS * CELL + 2 * PAD)) / (B - 1);
+  const buildings = [];
+  const city = el('g', { 'aria-hidden': 'true' });
+  for (let b = 0; b < B; b++) {
+    // Keep rooftops (and their neon signs) below the caption at the top of the scene.
+    const maxFloors = Math.floor((streetY - 104 - PAD * 2 - 8) / CELL);
+    const floors = Math.max(3, Math.min(maxFloors, ROWS - 2 + Math.floor(rnd() * 3)) - (b % 3 === 1 ? 1 : 0));
+    const bw = COLS * CELL + 2 * PAD, bx = 12 + b * (bw + gap), bh = floors * CELL + PAD * 2 + 8, by = streetY - bh;
+    city.append(el('rect', { x: bx, y: by, width: bw, height: bh, rx: 2, fill: 'url(#bldg)', class: 'bldg' }));
+    if (rnd() > 0.5) city.append(el('line', { x1: bx + bw / 2, y1: by, x2: bx + bw / 2, y2: by - 10 - rnd() * 10, class: 'antenna' }));
+    // unlit windows
+    for (let r = 0; r < floors; r++) for (let c = 0; c < COLS; c++)
+      city.append(el('rect', { x: bx + PAD + c * CELL + 4, y: by + PAD + 8 + r * CELL + 4, width: CELL - 8, height: CELL - 8, rx: 1.5, class: 'win-off' }));
+    buildings.push({ bx, by, bw, floors });
+  }
+  svg.append(city);
+  svg.append(el('rect', { x: 0, y: streetY, width: W, height: 26, fill: 'url(#street)', 'aria-hidden': 'true' }));
+  svg.append(el('line', { x1: 0, y1: streetY + 0.5, x2: W, y2: streetY + 0.5, class: 'curb' }));
   const axis = el('g', { class: 'sky-axis', 'aria-hidden': 'true' });
-  axis.append(el('line', { x1: 30, y1: H - 14, x2: W - 30, y2: H - 14 }));
-  for (const [x, label, anchor] of [[30, 'earlier', 'start'], [W - 30, 'now', 'end']]) { const t = el('text', { x, y: H - 2, 'text-anchor': anchor, 'font-size': narrow ? 14 : 11 }); t.textContent = label; axis.append(t); }
+  for (const [x, label, anchor] of [[14, 'earlier', 'start'], [W - 14, 'now', 'end']]) { const t = el('text', { x, y: H - 7, 'text-anchor': anchor, 'font-size': narrow ? 14 : 11 }); t.textContent = label; axis.append(t); }
   svg.append(axis);
-  const layer = el('g', {});
-  svg.append(layer);
+  const lights = el('g', {});
+  const signs = el('g', {});
+  svg.append(lights, signs);
   const bar = h('div', { class: 'moodbar' });
   wrap.append(head, svg, bar);
-  let lanternEls = [];
-  const focusAt = (idx) => { const n = lanternEls.length; if (!n) return; const next = lanternEls[(idx + n) % n]; lanternEls.forEach((a) => a.setAttribute('tabindex', '-1')); next.setAttribute('tabindex', '0'); next.focus(); };
+
+  let winEls = [];
+  const focusAt = (idx) => { const n = winEls.length; if (!n) return; const next = winEls[(idx + n) % n]; winEls.forEach((a) => a.setAttribute('tabindex', '-1')); next.setAttribute('tabindex', '0'); next.focus(); };
   svg.addEventListener('keydown', (e) => {
-    const idx = lanternEls.indexOf(document.activeElement);
+    const idx = winEls.indexOf(document.activeElement);
     if (idx < 0) return;
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); focusAt(idx + 1); }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); focusAt(idx - 1); }
     if (e.key === 'Home') { e.preventDefault(); focusAt(0); }
-    if (e.key === 'End') { e.preventDefault(); focusAt(lanternEls.length - 1); }
+    if (e.key === 'End') { e.preventDefault(); focusAt(winEls.length - 1); }
   });
   const setMood = (m) => { const q = [state.route.tab === 'following' ? 'tab=following' : '', m ? 'mood=' + m : ''].filter(Boolean).join('&'); location.hash = q ? '#/?' + q : '#/'; };
-  const draw = ({ lanterns, moods, total }) => {
-    clear(layer); clear(bar); lanternEls = [];
-    if (!lanterns.length) {
-      const t = el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', class: 'sky-empty' }); t.textContent = 'The sky is dark. Light the first lantern.';
-      layer.append(t);
+  const label = (l) => `${MOODS[l.mood] ? MOODS[l.mood].label + ' window' : 'Window'}: ${l.who}, ${agoPhrase(l.created_at)}${l.glow ? ', warmth ' + l.glow : ''}: ${l.snippet}`;
+
+  const draw = ({ lanterns: posts, moods, total }) => {
+    clear(lights); clear(signs); clear(bar); winEls = [];
+    if (!posts.length) {
+      const t = el('text', { x: W / 2, y: 70, 'text-anchor': 'middle', class: 'sky-empty' }); t.textContent = 'The city is dark. Light the first window.';
+      lights.append(t);
     }
-    const inMood = state.mood ? (moods[state.mood] || 0) : 0;
-    status.textContent = !total ? 'No lanterns in the last 24 hours yet.' : state.mood ? `${inMood} of ${plural(total, 'lantern')} feel ${MOODS[state.mood].label.toLowerCase()} in the last 24 hours.` : `${plural(total, 'lantern')} from the last 24 hours${total > lanterns.length ? `, showing the newest ${lanterns.length}` : ''}.`;
-    const maxGlow = Math.max(4, ...lanterns.map((l) => l.glow));
-    const ordered = [...lanterns].sort((a, b) => a.created_at - b.created_at);
-    const n = ordered.length;
-    const crowd = n > 40 ? 0.7 : n > 20 ? 0.85 : 1;
-    ordered.forEach((l, i) => {
+    const capacity = buildings.reduce((n, b) => n + b.floors * COLS, 0);
+    const shown = [...posts].sort((a, b) => a.created_at - b.created_at).slice(-capacity);
+    status.textContent = !total ? 'No windows lit in the last 24 hours yet.'
+      : state.mood ? `${moods[state.mood] || 0} of ${plural(total, 'window')} glow ${MOODS[state.mood].label.toLowerCase()} in the last 24 hours.`
+      : `${plural(total, 'window')} lit in the last 24 hours${total > shown.length ? `, showing the newest ${shown.length}` : ''}.`;
+    const maxGlow = Math.max(4, ...shown.map((l) => l.glow));
+    const taken = new Set();
+    const n = shown.length;
+    const place = (l, i) => {
+      // building by time; floor by warmth (warmer = higher); then nearest free cell
+      const b0 = n === 1 ? Math.floor(B / 2) : Math.round((i / (n - 1)) * (B - 1));
       const warmth = Math.sqrt(l.glow / maxGlow);
-      const jitter = ((l.id * 9301 + 49297) % 233280) / 233280;
-      const x = n === 1 ? W / 2 : 46 + (i / (n - 1)) * (W - 92) + (jitter - 0.5) * 12;
-      const lane = i % 3; // three staggered lanes keep neighbouring lanterns apart, even when all are warm
-      const gap = narrow ? 40 : 28, top = 104, bottom = H - 44;
-      const y = top + (1 - warmth) * (bottom - top - 2 * gap) + lane * gap + (jitter - 0.5) * 6;
-      const s = (0.85 + warmth * 0.7) * crowd;
+      for (let d = 0; d < B; d++) for (const b of [b0 - d, b0 + d]) {
+        if (b < 0 || b >= B) continue;
+        const bd = buildings[b];
+        const want = Math.round((1 - warmth) * (bd.floors - 1));
+        for (let k = 0; k < bd.floors; k++) for (const r of [want - k, want + k]) {
+          if (r < 0 || r >= bd.floors) continue;
+          for (const c of (i % 2 ? [1, 0] : [0, 1])) { const key = `${b}:${r}:${c}`; if (!taken.has(key)) { taken.add(key); return { b, r, c }; } }
+        }
+      }
+      return null;
+    };
+    shown.forEach((l, i) => {
+      const spot = place(l, i);
+      if (!spot) return;
+      const bd = buildings[spot.b];
+      const x = bd.bx + PAD + spot.c * CELL, y = bd.by + PAD + 8 + spot.r * CELL;
       const m = MOODS[l.mood];
       const dim = state.mood && l.mood !== state.mood;
-      const a = el('a', { href: '#/p/' + l.id, class: 'lantern' + (dim ? ' dim' : ''), tabindex: i === n - 1 ? '0' : '-1', style: `--c:${m?.color || '#ffb547'};animation-delay:-${(jitter * 6).toFixed(2)}s`,
-        'aria-label': `${m ? m.label + ' lantern' : 'Lantern'} by ${l.who}, ${agoPhrase(l.created_at)}${l.glow ? ', warmth ' + l.glow : ''}: ${l.snippet}` });
-      const g = el('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${s.toFixed(2)})` });
-      g.append(el('circle', { r: 28, class: 'hit' }), el('circle', { r: 20, fill: 'url(#lglow)', class: 'halo' }),
-        el('line', { x1: 0, y1: 11, x2: 0, y2: 20, class: 'string' }),
-        el('rect', { x: -7, y: -11, width: 14, height: 21, rx: 5, class: 'body' }),
-        el('rect', { x: -4, y: -13, width: 8, height: 3, rx: 1.2, class: 'cap' }),
-        el('rect', { x: -4, y: 9, width: 8, height: 2.5, rx: 1, class: 'cap' }));
+      const a = el('a', { href: '#/p/' + l.id, class: 'win' + (dim ? ' dim' : ''), tabindex: i === n - 1 ? '0' : '-1', style: `--c:${m?.color || '#ffd27a'};animation-delay:-${(((l.id * 37) % 60) / 10).toFixed(1)}s`, 'aria-label': label(l) });
       const title = el('title', {}); title.textContent = `${l.who}: ${l.snippet}`;
-      a.append(title, g);
-      layer.append(a);
-      lanternEls.push(a);
+      a.append(title,
+        el('rect', { x: x - 2, y: y - 2, width: CELL + 4, height: CELL + 4, class: 'hit' }),
+        el('rect', { x: x + 3, y: y + 3, width: CELL - 6, height: CELL - 6, rx: 2, class: 'glow' }),
+        el('rect', { x: x + 4, y: y + 4, width: CELL - 8, height: CELL - 8, rx: 1.5, class: 'pane' }));
+      lights.append(a);
+      winEls.push(a);
+    });
+    // neon signs for the three warmest posts (one per building)
+    const used = new Set();
+    [...shown].filter((l) => l.glow > 0).sort((a, b) => b.glow - a.glow).slice(0, 3).forEach((l) => {
+      const i = shown.indexOf(l);
+      const b = n === 1 ? Math.floor(B / 2) : Math.round((i / (n - 1)) * (B - 1));
+      if (used.has(b)) return;
+      used.add(b);
+      const bd = buildings[b];
+      const m = MOODS[l.mood];
+      const word = (m ? m.label : 'Hot').toUpperCase();
+      const fs = narrow ? 11 : 9.5;
+      const sw = Math.max(bd.bw + 4, word.length * fs * 0.68 + 14), sx = bd.bx + bd.bw / 2 - sw / 2, sy = bd.by - 22;
+      const dim = state.mood && l.mood !== state.mood;
+      const a = el('a', { href: '#/p/' + l.id, class: 'neon' + (dim ? ' dim' : ''), style: `--c:${m?.color || '#ff4d8d'}`, 'aria-label': `Neon sign, hottest post: ${label(l)}` });
+      const t = el('text', { x: bd.bx + bd.bw / 2, y: sy + 12.5, 'text-anchor': 'middle', 'font-size': fs, class: 'neon-text' }); t.textContent = word;
+      a.append(el('line', { x1: bd.bx + 8, y1: sy + 18, x2: bd.bx + 8, y2: bd.by, class: 'neon-post' }), el('line', { x1: bd.bx + bd.bw - 8, y1: sy + 18, x2: bd.bx + bd.bw - 8, y2: bd.by, class: 'neon-post' }),
+        el('rect', { x: sx, y: sy, width: sw, height: 18, rx: 6, class: 'neon-frame', filter: 'url(#neon)' }), t);
+      signs.append(a);
     });
     const counted = Object.values(moods).reduce((x, y) => x + y, 0);
     const strip = h('div', { class: 'moodstrip', 'aria-hidden': 'true' });
@@ -973,12 +1036,12 @@ function lanternSky() {
       h('button', { type: 'button', class: 'mchip' + (!state.mood ? ' on' : ''), 'aria-pressed': String(!state.mood), 'data-mood': '', onclick: () => setMood('') }, 'All moods'),
       Object.entries(MOODS).map(([k, m]) => h('button', { type: 'button', class: 'mchip' + (state.mood === k ? ' on' : ''), 'aria-pressed': String(state.mood === k), 'data-mood': k, style: { '--mood': m.color }, onclick: () => setMood(state.mood === k ? '' : k) },
         h('i', { 'aria-hidden': 'true' }), m.label, moods[k] ? h('small', null, String(moods[k])) : null)));
-    bar.append(h('div', { class: 'moodline' }, h('b', null, counted ? `${partOfDay()} feels ${MOODS[top[0]].label.toLowerCase()}` : `No moods yet ${partOfDay().toLowerCase()}`), counted ? strip : null), chips);
+    bar.append(h('div', { class: 'moodline' }, h('b', null, counted ? `${partOfDay()} the city feels ${MOODS[top[0]].label.toLowerCase()}` : `No moods yet ${partOfDay().toLowerCase()}`), counted ? strip : null), chips);
   };
-  const load = () => api('/api/sky').then(draw).catch(() => { status.textContent = 'The sky couldn’t load right now.'; });
+  const load = () => api('/api/sky').then(draw).catch(() => { status.textContent = 'The city lights couldn’t load right now.'; });
   load();
   skyRefresh = load;
-  // Rotating a phone or resizing across the phone breakpoint redraws the sky at the right shape.
+  // Rotating a phone or resizing across the phone breakpoint rebuilds the city at the right shape.
   const mq = matchMedia('(max-width: 759px)');
   let t;
   const detach = () => { mq.removeEventListener('change', onBreakpoint); window.removeEventListener('resize', onBreakpoint); clearTimeout(t); };
@@ -986,11 +1049,11 @@ function lanternSky() {
     clearTimeout(t);
     t = setTimeout(() => {
       if (!wrap.isConnected || mq.matches === narrow) return;
-      const focusedId = document.activeElement?.closest?.('.lantern')?.getAttribute('href');
+      const focusedId = document.activeElement?.closest?.('.win')?.getAttribute('href');
       detach();
-      const fresh = lanternSky();
+      const fresh = nightCity();
       wrap.replaceWith(fresh);
-      if (focusedId) setTimeout(() => { const a = fresh.querySelector(`.lantern[href="${focusedId}"]`); if (a) { fresh.querySelectorAll('.lantern').forEach((x) => x.setAttribute('tabindex', '-1')); a.setAttribute('tabindex', '0'); a.focus(); } }, 700);
+      if (focusedId) setTimeout(() => { const a = fresh.querySelector(`.win[href="${focusedId}"]`); if (a) { fresh.querySelectorAll('.win').forEach((x) => x.setAttribute('tabindex', '-1')); a.setAttribute('tabindex', '0'); a.focus(); } }, 700);
     }, 150);
   };
   mq.addEventListener('change', onBreakpoint);
@@ -1003,7 +1066,7 @@ function viewHome(main) {
   const tab = state.me && state.route.tab === 'following' ? 'following' : 'foryou';
   const moodQ = state.mood ? 'mood=' + state.mood : '';
   main.append(colhead({ tabs: [['Buzzing', moodQ ? '#/?' + moodQ : '#/', tab === 'foryou'], ...(state.me ? [['Following', '#/?tab=following' + (moodQ ? '&' + moodQ : ''), tab === 'following']] : [])] }));
-  main.append(lanternSky());
+  main.append(nightCity());
   if (state.refocusMood !== undefined) { const m = state.refocusMood; state.refocusMood = undefined; setTimeout(() => document.querySelector(`.mchip[data-mood="${m}"]`)?.focus(), 400); }
   const strip = onlineStrip(); if (strip) main.append(strip);
   const pill = h('div', { class: 'newpill', 'aria-live': 'polite' });
