@@ -633,7 +633,31 @@ body.has-guestbar .app { padding-bottom: 130px; }
 @media (max-width: 760px) {
   .composer > span:first-child { display: none; }
   .mood-btn .lbl { display: none; }
-  .sky-head p { display: none; }
+
   .sky-svg { min-height: 150px; }
 }
 @media (prefers-reduced-motion: reduce) { .lantern, .sky .star { animation: none; } }
+
+/* ---------- round-5 fixes ---------- */
+.app { overflow-x: clip; }
+.post-main { position: relative; }
+.post-head { flex-wrap: wrap; row-gap: 2px; padding-right: 30px; }
+.post-head .name { max-width: 100%; }
+.post-head .more { position: absolute; top: -8px; right: -10px; margin: 0; }
+.colhead { top: var(--top); }
+.sky-head { pointer-events: none; }
+.sky-status { margin: 2px 0 0; font-size: 13px; color: rgba(244, 239, 251, .75); }
+.lantern .hit { fill: transparent; }
+.lantern.dim { opacity: .22; }
+.lantern.dim:focus-visible { opacity: 1; }
+.sky-axis line { stroke: rgba(255, 255, 255, .16); stroke-dasharray: 2 4; }
+.sky-axis text { fill: rgba(244, 239, 251, .55); font: 600 10px var(--font); letter-spacing: .06em; text-transform: uppercase; }
+.moodchips { -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); padding-right: 24px; }
+.anon-toggle .lbl-short { display: none; }
+@media (max-width: 760px) {
+  .sky-head p.sky-status { display: block; }
+  .anon-toggle .lbl-short { display: inline; }
+  .guestbar { display: none !important; }
+  body.has-guestbar .app { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .post-head .handle { max-width: 40%; }
+}

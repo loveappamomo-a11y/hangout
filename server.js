@@ -304,9 +304,10 @@ async function deletePosts(ids) {
   }
 }
 
+const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 async function setSession(res, req, userId) {
   const token = crypto.randomBytes(32).toString('hex');
-  await run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)', [token, userId, now()]);
+  await run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)', [tokenHash(token), userId, now()]);
   const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
   res.setHeader('Set-Cookie', `sid=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 90}${secure}`);
 }
@@ -388,7 +389,7 @@ route('POST', '/api/login', async ({ body, req, res, ip }) => {
 });
 route('POST', '/api/logout', async ({ req, res }) => {
   const sid = parseCookies(req).sid;
-  if (sid) await run('DELETE FROM sessions WHERE token = ?', [sid]);
+  if (sid) await run('DELETE FROM sessions WHERE token = ?', [tokenHash(sid)]);
   res.setHeader('Set-Cookie', 'sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
   return { ok: true };
 });
@@ -439,7 +440,8 @@ route('POST', '/api/me/delete', async ({ me, body, res }) => {
 route('GET', '/api/me', async ({ me }) => {
   if (!me) return { user: null };
   const c = await get(`SELECT (SELECT COUNT(*) FROM notifications n JOIN users u ON u.id = n.actor_id WHERE n.user_id = ? AND n.read = 0 AND (n.anon = 1 OR (u.banned = 0 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = n.user_id AND b.blocked_id = n.actor_id) OR (b.blocker_id = n.actor_id AND b.blocked_id = n.user_id))))) AS unread,
-    (SELECT COUNT(*) FROM messages WHERE recipient_id = ? AND read = 0) AS unread_dm`, [me.id, me.id]);
+    (SELECT COUNT(*) FROM messages m JOIN users s ON s.id = m.sender_id WHERE m.recipient_id = ? AND m.read = 0 AND s.banned = 0
+      AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = m.recipient_id AND b.blocked_id = m.sender_id) OR (b.blocker_id = m.sender_id AND b.blocked_id = m.recipient_id))) AS unread_dm`, [me.id, me.id]);
   return { user: { ...(await profileOf(me, me)), is_admin: !!me.is_admin, mask_banned: !!me.mask_banned, show_online: !!me.show_online, pinned_post_id: me.pinned_post_id, unread: c.unread, unread_dm: c.unread_dm } };
 });
 route('PATCH', '/api/me', async ({ me, body }) => {
@@ -470,7 +472,7 @@ route('POST', '/api/me/password', async ({ me, body, sid }) => {
   const pw = String(body.next || '');
   if (pw.length < 8) fail(400, 'New password must be at least 8 characters');
   const { salt, hash } = hashPassword(pw);
-  await batch([['UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?', [hash, salt, me.id]], ['DELETE FROM sessions WHERE user_id = ? AND token != ?', [me.id, sid]]]);
+  await batch([['UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?', [hash, salt, me.id]], ['DELETE FROM sessions WHERE user_id = ? AND token != ?', [me.id, tokenHash(sid)]]]);
   return { ok: true };
 });
 
@@ -557,9 +559,9 @@ route('GET', '/api/feed', async ({ me, url }) => {
   }
   // "For you": engagement weighted by freshness, newest first as tie-breaker. Cursor is an offset.
   const t = now();
-  const rows = await all(`${POST_SELECT} WHERE p.reply_to IS NULL${moodSql} AND ${VISIBLE} AND NOT (p.repost_of IS NOT NULL AND p.body = '' AND p.image IS NULL)
+  const rows = await all(`${POST_SELECT} WHERE p.reply_to IS NULL${moodSql} AND p.created_at > ? AND ${VISIBLE} AND NOT (p.repost_of IS NOT NULL AND p.body = '' AND p.image IS NULL)
     ORDER BY ((n_likes + 2 * n_reposts + n_replies) * 3 + 1) * 1.0 / ((? - p.created_at) / 3600000.0 + 2) DESC, p.id DESC
-    LIMIT ? OFFSET ?`, [...meArgs(me), blockArg, t, PAGE + 1, cursor]);
+    LIMIT ? OFFSET ?`, [...meArgs(me), t - 30 * 864e5, blockArg, t, PAGE + 1, cursor]);
   return { items: await hydrate(rows.slice(0, PAGE), me), next: rows.length > PAGE ? cursor + PAGE : null };
 });
 route('GET', '/api/feed/latest', async ({ me, url }) => {
@@ -594,15 +596,18 @@ route('GET', '/api/bookmarks', async ({ me, url }) => {
 route('GET', '/api/sky', async ({ me }) => {
   // The Lantern Sky: every top-level post from the last 24 hours, as a lantern (mood colour, glow = warmth).
   const rows = await all(`${POST_SELECT} WHERE p.reply_to IS NULL AND p.created_at > ? AND ${VISIBLE}
-    AND NOT (p.repost_of IS NOT NULL AND p.body = '' AND p.image IS NULL) ORDER BY p.id DESC LIMIT 80`, [...meArgs(me), me?.id ?? 0, now() - 864e5]);
+    AND NOT (p.repost_of IS NOT NULL AND p.body = '' AND p.image IS NULL) ORDER BY p.id DESC LIMIT 150`, [...meArgs(me), me?.id ?? 0, now() - 864e5]);
   const lanterns = rows.map((r) => {
     const v = view(r, me);
     return { id: v.id, mood: v.mood, glow: v.likes + 2 * v.reposts + v.replies, created_at: v.created_at, anon: v.anon,
       who: v.author.display_name, snippet: (v.body || (v.image ? 'Photo' : '')).slice(0, 90) };
   });
   const counts = Object.fromEntries(MOODS.map((m) => [m, 0]));
-  for (const l of lanterns) if (l.mood) counts[l.mood]++;
-  return { lanterns, moods: counts };
+  for (const r of await all(`SELECT p.mood, COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id WHERE p.reply_to IS NULL AND p.created_at > ? AND p.mood != ''
+      AND ${VISIBLE} GROUP BY p.mood`, [now() - 864e5, me?.id ?? 0])) if (r.mood in counts) counts[r.mood] = r.n;
+  const total = (await get(`SELECT COUNT(*) AS n FROM posts p JOIN users u ON u.id = p.user_id WHERE p.reply_to IS NULL AND p.created_at > ? AND ${VISIBLE}
+      AND NOT (p.repost_of IS NOT NULL AND p.body = '' AND p.image IS NULL)`, [now() - 864e5, me?.id ?? 0])).n;
+  return { lanterns, moods: counts, total, since: now() - 864e5 };
 });
 route('GET', '/api/trends', async ({ me }) => {
   // (online list below is only shared with signed-in members who haven't hidden their status)
@@ -921,7 +926,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && !(req.headers['content-type'] || '').startsWith('application/json')) fail(415, 'Expected JSON');
     const params = Object.fromEntries(match.r.keys.map((k, i) => [k, safeDecode(match.m[i + 1])]));
     const sid = parseCookies(req).sid;
-    let me = sid ? await get(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.created_at > ?`, [sid, now() - SESSION_TTL]) : null;
+    let me = sid ? await get(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.created_at > ?`, [tokenHash(sid), now() - SESSION_TTL]) : null;
     if (me && me.banned) me = null;
     if (me && now() - me.last_seen > 60e3) run('UPDATE users SET last_seen = ? WHERE id = ?', [now(), me.id]).catch(() => {});
     const body = req.method === 'GET' ? {} : await readBody(req);

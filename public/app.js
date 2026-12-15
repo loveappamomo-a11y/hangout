@@ -485,7 +485,7 @@ function composer({ placeholder = 'What’s on your mind?', reply_to = null, quo
   const sr = h('span', { class: 'sr-only', 'aria-live': 'polite' });
   const label = submitLabel || (reply_to ? 'Reply' : 'Post');
   const submit = h('button', { class: 'btn btn-brand', type: 'submit', disabled: true }, label);
-  const anonBtn = h('button', { type: 'button', class: 'anon-toggle', 'aria-pressed': 'false', 'aria-label': 'Mask mode: post without your name', title: 'Post without your name' }, h('span', { class: 'knob' }), icon('mask'), h('span', { class: 'lbl' }, 'Mask mode'));
+  const anonBtn = h('button', { type: 'button', class: 'anon-toggle', 'aria-pressed': 'false', 'aria-label': 'Mask mode: post without your name', title: 'Post without your name' }, h('span', { class: 'knob' }), icon('mask'), h('span', { class: 'lbl' }, 'Mask mode'), h('span', { class: 'lbl-short' }, 'Mask'));
   if (me.mask_banned) anonBtn.hidden = true;
   const moodBtn = h('button', { type: 'button', class: 'mood-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'Pick a mood', title: 'Mood' });
   const paintMood = () => { clear(moodBtn).append(mood ? moodChip(mood) : h('span', { class: 'mood-empty' }, icon('moodic'), h('span', { class: 'lbl' }, 'Mood'))); moodBtn.setAttribute('aria-label', mood ? `Mood: ${MOODS[mood].label}. Change mood` : 'Pick a mood'); };
@@ -570,11 +570,16 @@ function composer({ placeholder = 'What’s on your mind?', reply_to = null, quo
 }
 
 let homeFeed = null;
+function afterPost(p) {
+  if (state.me && !p.anon && !p.reply_to) { state.me.posts += 1; renderLeft(); }
+  skyRefresh?.();
+}
 function openCompose(quote = null) {
   if (!requireLogin('post')) return;
   openModal(quote ? 'Quote post' : 'New post', composer({ quote, autofocus: true, inModal: true, placeholder: quote ? 'Add your take' : 'What’s on your mind?', onPosted: (p) => {
     closeModal();
     toast(p.anon ? 'Posted in Mask mode' : 'Posted');
+    afterPost(p);
     if (state.route.name === 'home' && homeFeed) homeFeed.addPost(p);
   } }));
 }
@@ -692,6 +697,8 @@ function actionsRow(p) {
   const mark = mk('mark' + (p.bookmarked ? ' on' : ''), 'keep', p.bookmarked ? 'Remove from Kept' : 'Keep post', 0, { 'aria-pressed': String(p.bookmarked), title: 'Keep' });
   const share = mk('share', 'share', 'Share post', 0);
   const setN = (btn, n) => { btn.querySelector('.n').textContent = n ? fmt(n) : ''; };
+  repost.setAttribute('aria-pressed', String(p.reposted));
+  const refreshStamp = () => { const st = row.closest('.post')?.querySelector('.stamp-counts'); if (st) st.textContent = stampText(p); };
   reply.addEventListener('click', (e) => { stop(e); openReply(p, () => { p.replies++; setN(reply, p.replies); if (state.route.name === 'post') render(); }); });
   repost.addEventListener('click', (e) => {
     stop(e);
@@ -701,7 +708,7 @@ function actionsRow(p) {
         try {
           const r = await api(`/api/posts/${p.id}/repost`, { method: 'POST', body: { on: !p.reposted } });
           p.reposted = r.reposted; p.reposts = r.reposts;
-          repost.classList.toggle('on', r.reposted); setN(repost, r.reposts);
+          repost.classList.toggle('on', r.reposted); repost.setAttribute('aria-pressed', String(r.reposted)); repost.setAttribute('aria-label', `Pass it on or quote (${r.reposts})`); setN(repost, r.reposts); refreshStamp();
           toast(r.reposted ? 'Passed on to your followers' : 'Pass taken back');
         } catch (x) { fail(x); }
       } },
@@ -717,7 +724,7 @@ function actionsRow(p) {
     p.liked = on; p.likes += on ? 1 : -1;
     like.classList.toggle('on', on); like.setAttribute('aria-pressed', String(on)); setN(like, p.likes);
     if (on) { like.classList.add('pop'); setTimeout(() => like.classList.remove('pop'), 260); }
-    try { const r = await api(`/api/posts/${p.id}/like`, { method: 'POST', body: { on } }); p.liked = r.liked; p.likes = r.likes; setN(like, r.likes); }
+    try { const r = await api(`/api/posts/${p.id}/like`, { method: 'POST', body: { on } }); p.liked = r.liked; p.likes = r.likes; setN(like, r.likes); like.setAttribute('aria-label', `Glow (${r.likes})`); refreshStamp(); skyRefresh?.(); }
     catch (x) { p.liked = !on; p.likes += on ? -1 : 1; like.classList.toggle('on', p.liked); like.setAttribute('aria-pressed', String(p.liked)); setN(like, p.likes); fail(x); }
     likeBusy = false;
   });
@@ -733,7 +740,8 @@ function actionsRow(p) {
     } catch (x) { fail(x); }
   });
   share.addEventListener('click', (e) => { stop(e); copyLink(`/#/p/${p.id}`); });
-  return h('div', { class: 'actions', role: 'group', 'aria-label': 'Post actions' }, reply, repost, like, mark, share);
+  const row = h('div', { class: 'actions', role: 'group', 'aria-label': 'Post actions' }, reply, repost, like, mark, share);
+  return row;
 }
 
 function quoteCard(o, clickable = true) {
@@ -773,12 +781,12 @@ function postCard(p, opts = {}) {
         h('div', { style: { flex: 1, minWidth: 0 } },
           h('div', { class: 'nm' }, a.anon ? h('span', null, 'Anonymous') : h('a', { href: '#/u/' + a.username }, a.display_name), adminBadge(a)),
           h('div', { class: 'hd' }, a.anon ? h('span', { class: 'anon-pill' }, icon('mask', 12), 'Posted in Mask mode') : '@' + a.username)),
+        p.mood ? moodChip(p.mood) : null,
         more),
       replying, body, media, quote,
       h('div', { class: 'stamp' }, h('time', { datetime: new Date(p.created_at).toISOString() }, fullTime(p.created_at)),
         p.edited_at ? h('span', null, ' · Edited ' + ago(p.edited_at)) : null,
-        p.likes ? h('span', null, ` · ${fmt(p.likes)} glow`) : null,
-        p.reposts ? h('span', null, ` · ${plural(p.reposts, 'pass', )}`.replace('passs', 'passes')) : null),
+        h('span', { class: 'stamp-counts' }, stampText(p))),
       actionsRow(p));
     return card;
   }
@@ -835,6 +843,7 @@ function feedList(loader, emptyEl, { renderItem = (p) => postCard(p) } = {}) {
     topId: () => topId,
   };
 }
+const stampText = (p) => [p.likes ? ` · ${fmt(p.likes)} ${p.likes === 1 ? 'glow' : 'glows'}` : '', p.reposts ? ` · ${fmt(p.reposts)} ${p.reposts === 1 ? 'pass' : 'passes'}` : ''].join('');
 const emptyState = (title, text, action, ic = 'sparkle') => h('div', { class: 'empty' }, h('div', { class: 'empty-ic', 'aria-hidden': 'true' }, icon(ic)), h('h2', null, title), h('p', null, text), action || null);
 
 // ---------- views ----------
@@ -846,65 +855,88 @@ function onlineStrip() {
 }
 // The Lantern Sky: every post from the last 24 hours floats up as a lantern.
 // Colour = mood, height and size = warmth (glows, passes, replies), left→right = time.
-function lanternSky(onMood) {
-  const wrap = h('section', { class: 'sky', 'aria-label': 'Lantern Sky: posts from the last 24 hours' });
+// The Lantern Sky: posts from the last 24 hours float up as lanterns.
+// Colour = mood, height and size = warmth (glows, passes, replies), oldest on the left → newest on the right.
+let skyRefresh = null;
+function lanternSky() {
+  const wrap = h('section', { class: 'sky', 'aria-labelledby': 'sky-title' });
   const svgNS = 'http://www.w3.org/2000/svg';
-  const W = 600, H = 236;
+  const W = 600, H = 250;
   const el = (tag, attrs) => { const n = document.createElementNS(svgNS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n; };
-  const head = h('div', { class: 'sky-head' }, h('div', null, h('h2', null, 'Lantern Sky'), h('p', null, 'Every post from the last 24 hours, floating by mood and warmth.')));
-  const bar = h('div', { class: 'moodbar', role: 'group', 'aria-label': 'Filter by mood' });
-  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'sky-svg', role: 'img', 'aria-label': 'Lantern Sky' });
+  const status = h('p', { class: 'sky-status', 'aria-live': 'polite' }, 'Lighting the lanterns…');
+  const head = h('div', { class: 'sky-head' }, h('h2', { id: 'sky-title' }, 'Lantern Sky'), status);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'sky-svg', role: 'group', 'aria-label': 'Lanterns. Use the arrow keys to move between them and Enter to open one.' });
   const defs = el('defs', {});
   defs.innerHTML = '<radialGradient id="lglow"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".45" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>';
   svg.append(defs);
-  // deterministic stars
   let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (let i = 0; i < 46; i++) svg.append(el('circle', { cx: (rnd() * W).toFixed(1), cy: (rnd() * H * 0.8).toFixed(1), r: (rnd() * 1.1 + 0.3).toFixed(2), class: 'star', style: `animation-delay:${(rnd() * 4).toFixed(2)}s` }));
+  for (let i = 0; i < 50; i++) svg.append(el('circle', { cx: (rnd() * W).toFixed(1), cy: (rnd() * H * 0.78).toFixed(1), r: (rnd() * 1.1 + 0.3).toFixed(2), class: 'star', style: `animation-delay:${(rnd() * 4).toFixed(2)}s` }));
+  // time axis
+  const axis = el('g', { class: 'sky-axis', 'aria-hidden': 'true' });
+  axis.append(el('line', { x1: 30, y1: H - 14, x2: W - 30, y2: H - 14 }));
+  for (const [x, label, anchor] of [[30, 'earlier', 'start'], [W - 30, 'now', 'end']]) { const t = el('text', { x, y: H - 3, 'text-anchor': anchor }); t.textContent = label; axis.append(t); }
+  svg.append(axis);
   const layer = el('g', {});
   svg.append(layer);
-  const list = h('ul', { class: 'sr-only' });
-  wrap.append(head, svg, bar, list);
-  api('/api/sky').then(({ lanterns, moods }) => {
-    const nowT = Date.now();
+  const bar = h('div', { class: 'moodbar' });
+  wrap.append(head, svg, bar);
+  let lanternEls = [];
+  const focusAt = (idx) => { const n = lanternEls.length; if (!n) return; const next = lanternEls[(idx + n) % n]; lanternEls.forEach((a) => a.setAttribute('tabindex', '-1')); next.setAttribute('tabindex', '0'); next.focus(); };
+  svg.addEventListener('keydown', (e) => {
+    const idx = lanternEls.indexOf(document.activeElement);
+    if (idx < 0) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); focusAt(idx + 1); }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); focusAt(idx - 1); }
+    if (e.key === 'Home') { e.preventDefault(); focusAt(0); }
+    if (e.key === 'End') { e.preventDefault(); focusAt(lanternEls.length - 1); }
+  });
+  const setMood = (m) => { location.hash = m ? '#/?mood=' + m : '#/'; };
+  const draw = ({ lanterns, moods, total }) => {
+    clear(layer); clear(bar); lanternEls = [];
     if (!lanterns.length) {
       const t = el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', class: 'sky-empty' }); t.textContent = 'The sky is dark. Light the first lantern.';
       layer.append(t);
     }
+    status.textContent = total ? `${plural(total, 'lantern')} from the last 24 hours${total > lanterns.length ? `, showing the newest ${lanterns.length}` : ''}.` : 'No lanterns yet today.';
     const maxGlow = Math.max(4, ...lanterns.map((l) => l.glow));
-    // Oldest on the left, newest on the right, spread evenly; warmer lanterns float higher.
     const ordered = [...lanterns].sort((a, b) => a.created_at - b.created_at);
     const n = ordered.length;
+    const crowd = n > 40 ? 0.7 : n > 20 ? 0.85 : 1;
     ordered.forEach((l, i) => {
       const warmth = Math.sqrt(l.glow / maxGlow);
       const jitter = ((l.id * 9301 + 49297) % 233280) / 233280;
-      const x = n === 1 ? W / 2 : 40 + (i / (n - 1)) * (W - 80) + (jitter - 0.5) * 14;
-      const y = Math.max(84, H - 30 - warmth * (H - 124) - jitter * 34);
-      const s = 0.75 + warmth * 0.75;
-      const color = MOODS[l.mood]?.color || '#ffb547';
-      const a = el('a', { href: '#/p/' + l.id, class: 'lantern', style: `--c:${color};animation-delay:-${(jitter * 6).toFixed(2)}s`, 'aria-label': `${MOODS[l.mood]?.label || 'Lantern'}: ${l.who}, ${l.snippet}` });
+      const x = n === 1 ? W / 2 : 46 + (i / (n - 1)) * (W - 92) + (jitter - 0.5) * 12;
+      const y = Math.max(108, H - 48 - warmth * (H - 156) - jitter * 30);
+      const s = (0.85 + warmth * 0.7) * crowd;
+      const m = MOODS[l.mood];
+      const dim = state.mood && l.mood !== state.mood;
+      const a = el('a', { href: '#/p/' + l.id, class: 'lantern' + (dim ? ' dim' : ''), tabindex: i === n - 1 ? '0' : '-1', style: `--c:${m?.color || '#ffb547'};animation-delay:-${(jitter * 6).toFixed(2)}s`,
+        'aria-label': `${m ? m.label + ' lantern' : 'Lantern'} by ${l.who}, ${ago(l.created_at)} ago${l.glow ? ', warmth ' + l.glow : ''}: ${l.snippet}` });
       const g = el('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${s.toFixed(2)})` });
-      g.append(el('circle', { r: 20, fill: 'url(#lglow)', class: 'halo' }),
+      g.append(el('circle', { r: 28, class: 'hit' }), el('circle', { r: 20, fill: 'url(#lglow)', class: 'halo' }),
         el('line', { x1: 0, y1: 11, x2: 0, y2: 20, class: 'string' }),
         el('rect', { x: -7, y: -11, width: 14, height: 21, rx: 5, class: 'body' }),
         el('rect', { x: -4, y: -13, width: 8, height: 3, rx: 1.2, class: 'cap' }),
         el('rect', { x: -4, y: 9, width: 8, height: 2.5, rx: 1, class: 'cap' }));
-      const title = el('title', {}); title.textContent = `${l.who}${l.anon ? '' : ''}: ${l.snippet}`;
+      const title = el('title', {}); title.textContent = `${l.who}: ${l.snippet}`;
       a.append(title, g);
       layer.append(a);
-      list.append(h('li', null, h('a', { href: '#/p/' + l.id }, `${MOODS[l.mood]?.label || 'No mood'}: ${l.who}, ${l.snippet}`)));
+      lanternEls.push(a);
     });
-    // mood bar: proportional strip + filter chips
-    const total = Object.values(moods).reduce((x, y) => x + y, 0);
+    const counted = Object.values(moods).reduce((x, y) => x + y, 0);
     const strip = h('div', { class: 'moodstrip', 'aria-hidden': 'true' });
-    for (const [k, n] of Object.entries(moods)) if (n) strip.append(h('span', { style: { flex: n, background: MOODS[k].color } }));
+    for (const [k, c] of Object.entries(moods)) if (c) strip.append(h('span', { style: { flex: c, background: MOODS[k].color } }));
     const top = Object.entries(moods).sort((a, b) => b[1] - a[1])[0];
-    const label = total ? `Tonight feels ${MOODS[top[0]].label.toLowerCase()}` : 'No moods yet tonight';
-    const chips = h('div', { class: 'moodchips' },
-      h('button', { type: 'button', class: 'mchip' + (!state.mood ? ' on' : ''), 'aria-pressed': String(!state.mood), onclick: () => onMood('') }, 'All moods'),
-      Object.entries(MOODS).map(([k, m]) => h('button', { type: 'button', class: 'mchip' + (state.mood === k ? ' on' : ''), 'aria-pressed': String(state.mood === k), style: { '--mood': m.color }, onclick: () => onMood(state.mood === k ? '' : k) },
+    const chips = h('div', { class: 'moodchips', role: 'group', 'aria-label': 'Show posts by mood' },
+      h('button', { type: 'button', class: 'mchip' + (!state.mood ? ' on' : ''), 'aria-pressed': String(!state.mood), 'data-mood': '', onclick: () => setMood('') }, 'All moods'),
+      Object.entries(MOODS).map(([k, m]) => h('button', { type: 'button', class: 'mchip' + (state.mood === k ? ' on' : ''), 'aria-pressed': String(state.mood === k), 'data-mood': k, style: { '--mood': m.color }, onclick: () => setMood(state.mood === k ? '' : k) },
         h('i', { 'aria-hidden': 'true' }), m.label, moods[k] ? h('small', null, String(moods[k])) : null)));
-    bar.append(h('div', { class: 'moodline' }, h('b', null, label), total ? strip : null), chips);
-  }).catch(() => { bar.append(h('p', { class: 'muted', style: { margin: 0 } }, 'The sky couldn’t load right now.')); });
+    bar.append(h('div', { class: 'moodline' }, h('b', null, counted ? `Tonight feels ${MOODS[top[0]].label.toLowerCase()}` : 'No moods yet tonight'), counted ? strip : null), chips);
+  };
+  const load = () => api('/api/sky').then(draw).catch(() => { status.textContent = 'The sky couldn’t load right now.'; });
+  load();
+  skyRefresh = load;
+  onLeave(() => { if (skyRefresh === load) skyRefresh = null; });
   return wrap;
 }
 
@@ -912,11 +944,12 @@ function viewHome(main) {
   const tab = state.me && localStorage.getItem('homeTab') === 'following' ? 'following' : 'foryou';
   const setTab = (t) => (e) => { e.preventDefault(); localStorage.setItem('homeTab', t); render(); };
   main.append(colhead({ tabs: [['Buzzing', '#/', tab === 'foryou', setTab('foryou')], ...(state.me ? [['Following', '#/', tab === 'following', setTab('following')]] : [])] }));
-  main.append(lanternSky((m) => { state.mood = m; render(); }));
+  main.append(lanternSky());
+  if (state.refocusMood !== undefined) { const m = state.refocusMood; state.refocusMood = undefined; setTimeout(() => document.querySelector(`.mchip[data-mood="${m}"]`)?.focus(), 400); }
   const strip = onlineStrip(); if (strip) main.append(strip);
   const pill = h('div', { class: 'newpill', 'aria-live': 'polite' });
   main.append(pill);
-  if (state.me) main.append(composer({ onPosted: (p) => { homeFeed?.addPost(p); toast(p.anon ? 'Posted in Mask mode' : 'Posted'); } }));
+  if (state.me) main.append(composer({ onPosted: (p) => { homeFeed?.addPost(p); afterPost(p); toast(p.anon ? 'Posted in Mask mode' : 'Posted'); } }));
   homeFeed = feedList((c) => api(`/api/feed?tab=${tab}&cursor=${c}${state.mood ? '&mood=' + state.mood : ''}`),
     () => tab === 'following'
       ? (state.mood ? emptyState(`No ${MOODS[state.mood].label.toLowerCase()} posts yet`, 'Try another mood, or post one yourself.', null, 'moodic') : emptyState('Your circle is quiet', 'Follow a few people and their posts will show up here.', h('a', { class: 'btn btn-brand btn-lg', href: '#/explore?tab=people' }, 'Find people')))
@@ -1189,7 +1222,7 @@ async function viewAdmin(main) {
     const act = h('button', { type: 'button', class: 'btn ' + (u.banned ? 'btn-outline' : 'btn-danger') }, u.banned ? 'Restore account' : 'Suspend account');
     act.addEventListener('click', async () => {
       if (!(await confirmBox(u.banned ? `Restore @${u.username}?` : `Suspend @${u.username}?`, u.banned ? 'They’ll be able to log in again and their posts will reappear.' : 'They’ll be logged out, can’t log in, and their named posts are hidden.', u.banned ? 'Restore' : 'Suspend', !u.banned))) return;
-      try { const r = await api(`/api/admin/users/${u.username}/ban`, { method: 'POST', body: { on: !u.banned } }); u.banned = r.banned; toast(r.banned ? 'Account suspended' : 'Account restored'); showUser(u); loadLog(); } catch (x) { fail(x); }
+      try { const r = await api(`/api/admin/users/${u.username}/ban`, { method: 'POST', body: { on: !u.banned } }); u.banned = r.banned; loadSide().then(renderSide); toast(r.banned ? 'Account suspended' : 'Account restored'); showUser(u); loadLog(); } catch (x) { fail(x); }
     });
     clear(result).append(h('div', { class: 'person', style: { padding: '14px 0 0' } }, avatar(u, 44),
       h('div', { class: 'who' }, h('div', { class: 'nm' }, h('span', null, u.display_name), adminBadge(u)), h('div', { class: 'hd' }, `@${u.username} · ${u.banned ? 'Suspended' : 'Active'} · joined ${ago(u.created_at)}`)),
@@ -1401,7 +1434,7 @@ function parseRoute() {
   const parts = path.split('/').filter(Boolean).map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const params = new URLSearchParams(qs);
   const [a, b, c] = parts;
-  if (!a) return { name: 'home' };
+  if (!a) { const mood = MOODS[params.get('mood')] ? params.get('mood') : ''; return { name: 'home', mood }; }
   if (a === 'explore') return { name: 'explore', params };
   if (a === 'tag' && b) return { name: 'explore', params: new URLSearchParams({ q: '#' + b }) };
   if (a === 'notifications') return { name: 'notifications', tab: b };
@@ -1420,6 +1453,7 @@ async function render() {
   closeMenu(false);
   state.route = parseRoute();
   const r = state.route;
+  if (r.name === 'home') { if (state.mood !== r.mood) state.refocusMood = r.mood; state.mood = r.mood; }
   document.title = `${TITLES[r.name] || 'Home'} · ${SITE}`;
   renderTopbar(); renderLeft(); renderTabbar(); renderSide(); renderGuestbar();
   const main = $('#main');
