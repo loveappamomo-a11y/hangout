@@ -40,13 +40,13 @@ CREATE TABLE IF NOT EXISTS users (
   bio TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '',
   avatar TEXT, avatar_v INTEGER NOT NULL DEFAULT 0, banner TEXT, banner_v INTEGER NOT NULL DEFAULT 0,
   accent TEXT NOT NULL DEFAULT '#e11d48', pinned_post_id INTEGER,
-  is_admin INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, mask_banned INTEGER NOT NULL DEFAULT 0, show_online INTEGER NOT NULL DEFAULT 1, recovery_hash TEXT,
+  is_admin INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, mask_banned INTEGER NOT NULL DEFAULT 0, show_online INTEGER NOT NULL DEFAULT 1, recovery_hash TEXT, failed_logins INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, remember INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 CREATE TABLE IF NOT EXISTS posts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, body TEXT NOT NULL DEFAULT '', image TEXT,
-  reply_to INTEGER, repost_of INTEGER, anon INTEGER NOT NULL DEFAULT 0, mood TEXT NOT NULL DEFAULT '', image_alt TEXT NOT NULL DEFAULT '',
+  reply_to INTEGER, repost_of INTEGER, anon INTEGER NOT NULL DEFAULT 0, anon_tag TEXT, anon_owner TEXT, mood TEXT NOT NULL DEFAULT '', image_alt TEXT NOT NULL DEFAULT '',
   edited_at INTEGER, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS posts_user ON posts(user_id, id);
 CREATE INDEX IF NOT EXISTS posts_reply ON posts(reply_to);
@@ -198,6 +198,39 @@ function readBody(req) {
   });
 }
 
+// ---------- encryption at rest ----------
+// DMs and "who wrote this masked post" are encrypted with DATA_KEY, which lives only in the server's
+// environment (Render), never in the database. A stolen copy of the database can't read either.
+// Older data sealed with the fallback key (derived from ADMIN_SECRET) can still be opened, so adding
+// DATA_KEY later doesn't break anything.
+const keyFrom = (s) => crypto.createHash('sha256').update('asiaras-data-key:' + s).digest();
+const DATA_KEYS = [process.env.DATA_KEY, ADMIN_SECRET, process.env.TURSO_DATABASE_URL ? null : 'local-development-only']
+  .filter(Boolean).map(keyFrom);
+if (process.env.TURSO_DATABASE_URL && !process.env.DATA_KEY) console.warn('Warning: DATA_KEY is not set; using a key derived from ADMIN_SECRET. Set DATA_KEY in the environment.');
+function seal(text) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', DATA_KEYS[0], iv);
+  const ct = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+  return 'v1:' + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
+}
+function unseal(stored) {
+  if (typeof stored !== 'string' || !stored.startsWith('v1:')) return stored; // legacy plaintext
+  const buf = Buffer.from(stored.slice(3), 'base64');
+  for (const key of DATA_KEYS) {
+    try {
+      const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+      d.setAuthTag(buf.subarray(12, 28));
+      return Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8');
+    } catch { /* try the next key */ }
+  }
+  return null;
+}
+// A keyed fingerprint of the author, so "is this masked post mine?" works without storing who wrote it.
+const anonTags = (userId) => DATA_KEYS.map((k) => crypto.createHmac('sha256', k).update('anon-owner:' + userId).digest('hex').slice(0, 40));
+const anonTag = (userId) => anonTags(userId)[0];
+const ownerId = (p) => (p.anon ? (Number(unseal(p.anon_owner)) || null) : p.user_id);
+const isOwner = (p, me) => !!me && (p.anon ? !!p.anon_tag && anonTags(me.id).includes(p.anon_tag) : p.user_id === me.id);
+
 // ---------- shapes ----------
 const USER_COLS = `u.id, u.username, u.display_name, u.bio, u.location, u.website, u.accent, u.created_at, u.last_seen,
   u.is_admin, u.banned, u.mask_banned, u.show_online, u.pinned_post_id, u.avatar_v, u.banner_v,
@@ -208,7 +241,7 @@ const card = (u) => ({ username: u.username, display_name: u.display_name, avata
 const FOLLOWING_COL = 'EXISTS(SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = u.id) AS is_following';
 const ANON = { username: null, display_name: 'Anonymous', avatar: null, accent: '#64748b', anon: true };
 
-const POST_SELECT = `SELECT p.id, p.user_id, p.body, p.reply_to, p.repost_of, p.anon, p.mood, p.created_at, p.edited_at, p.image_alt, p.image IS NOT NULL AS has_image,
+const POST_SELECT = `SELECT p.id, p.user_id, p.body, p.reply_to, p.repost_of, p.anon, p.anon_tag, p.mood, p.created_at, p.edited_at, p.image_alt, p.image IS NOT NULL AS has_image,
   u.username, u.display_name, u.accent, u.avatar_v, u.avatar IS NOT NULL AS has_avatar, u.is_admin,
   (SELECT COUNT(*) FROM likes WHERE post_id = p.id) AS n_likes,
   (SELECT COUNT(*) FROM posts r WHERE r.repost_of = p.id) AS n_reposts,
@@ -234,14 +267,14 @@ function view(r, me) {
   return {
     id: r.id, body: r.body, created_at: r.created_at, reply_to: r.reply_to,
     image: r.has_image ? `/img/p/${r.id}` : null, image_alt: r.image_alt || '', edited_at: r.edited_at || null,
-    can_edit: !!(me && me.id === r.user_id && !isPlainRepost(r) && now() - r.created_at < EDIT_WINDOW),
+    can_edit: !!(isOwner(r, me) && !isPlainRepost(r) && now() - r.created_at < EDIT_WINDOW),
     anon, mood: r.mood || '',
     author: anon ? ANON : { username: r.username, display_name: r.display_name, avatar: avatarUrl(r), accent: r.accent, admin: !!r.is_admin },
     reply_to_user: r.reply_to_user || null,
     likes: r.n_likes, reposts: r.n_reposts, replies: r.n_replies,
     liked: !!r.did_like, reposted: !!r.did_repost, bookmarked: !!r.did_bookmark,
-    mine: !!(me && me.id === r.user_id),
-    can_delete: !!(me && (me.id === r.user_id || me.is_admin)),
+    mine: isOwner(r, me),
+    can_delete: !!(me && (isOwner(r, me) || me.is_admin)),
   };
 }
 
@@ -271,14 +304,14 @@ const postById = async (id, me) => {
   const r = await get(`${POST_SELECT} WHERE p.id = ? AND (? = 1 OR ${VISIBLE})`, [...meArgs(me), id, me?.is_admin ? 1 : 0, me?.id ?? 0]);
   return r ? (await hydrate([r], me))[0] : null;
 };
-const rawPost = async (id) => (await get('SELECT id, user_id, body, image IS NOT NULL AS has_image, reply_to, repost_of, anon, created_at FROM posts WHERE id = ?', [validId(id)])) || fail(404, 'That post doesn’t exist anymore');
+const rawPost = async (id) => (await get('SELECT id, user_id, body, image IS NOT NULL AS has_image, reply_to, repost_of, anon, anon_tag, anon_owner, created_at FROM posts WHERE id = ?', [validId(id)])) || fail(404, 'That post doesn’t exist anymore');
 
 async function notify(userId, actorId, type, postId = null, anon = false) {
-  if (userId === actorId) return;
+  if (!userId || userId === actorId) return;
   // Masked actions skip the block filter: dropping them would reveal that the author is someone you blocked.
   if (!anon && await get('SELECT 1 AS x FROM blocks WHERE blocker_id = ? AND blocked_id = ?', [userId, actorId])) return;
   if (['like', 'repost', 'follow'].includes(type) && await get('SELECT 1 AS x FROM notifications WHERE user_id = ? AND actor_id = ? AND type = ? AND post_id IS ?', [userId, actorId, type, postId])) return;
-  await run('INSERT INTO notifications (user_id, actor_id, type, post_id, anon, created_at) VALUES (?, ?, ?, ?, ?, ?)', [userId, actorId, type, postId, anon ? 1 : 0, now()]);
+  await run('INSERT INTO notifications (user_id, actor_id, type, post_id, anon, created_at) VALUES (?, ?, ?, ?, ?, ?)', [userId, anon ? GHOST_ID : actorId, type, postId, anon ? 1 : 0, now()]);
 }
 
 const likeEsc = (t) => t.replace(/[\\%_]/g, (c) => '\\' + c);
@@ -395,12 +428,26 @@ route('POST', '/api/signup', async ({ body, req, res, ip }) => {
   await setSession(res, req, r.id, body.remember !== false);
   return { ok: true, recovery_code: await issueRecoveryCode(r.id) };
 });
+// Account lockout: 10 wrong passwords (or recovery codes) in a row lock the account for 15 minutes,
+// whatever internet address they come from. Stored in the database, so it survives restarts.
+const LOCK_AFTER = 10, LOCK_FOR = 15 * 60e3;
+async function checkLock(u) {
+  if (u && u.locked_until > now()) fail(429, `Too many wrong attempts. This account is locked for ${Math.ceil((u.locked_until - now()) / 60e3)} more minutes. You can also reset your password.`);
+}
+async function recordFailure(u) {
+  if (!u) return;
+  const n = (u.failed_logins || 0) + 1;
+  if (n >= LOCK_AFTER) await run('UPDATE users SET failed_logins = 0, locked_until = ? WHERE id = ?', [now() + LOCK_FOR, u.id]);
+  else await run('UPDATE users SET failed_logins = ? WHERE id = ?', [n, u.id]);
+}
 route('POST', '/api/login', async ({ body, req, res, ip }) => {
   rateLimit('login:' + ip, 20, 900e3);
-  const u = await get('SELECT id, pw_hash, pw_salt, banned FROM users WHERE username = ?', [String(body.username || '').trim().replace(/^@/, '')]);
+  const u = await get('SELECT id, pw_hash, pw_salt, banned, failed_logins, locked_until FROM users WHERE username = ? AND username != ?', [String(body.username || '').trim().replace(/^@/, ''), GHOST_NAME]);
   if (String(body.password || '').length > 200) fail(401, 'Wrong username or password');
+  await checkLock(u);
   const ok = checkPassword(String(body.password || ''), u ? u.pw_salt : DUMMY.salt, u ? u.pw_hash : DUMMY.hash);
-  if (!u || !ok) fail(401, 'Wrong username or password');
+  if (!u || !ok) { await recordFailure(u); fail(401, 'Wrong username or password'); }
+  await run('UPDATE users SET failed_logins = 0, locked_until = 0 WHERE id = ?', [u.id]);
   if (u.banned) fail(403, 'This account has been suspended');
   await setSession(res, req, u.id, body.remember !== false);
   return { ok: true };
@@ -424,14 +471,16 @@ route('POST', '/api/recover', async ({ body, req, res, ip }) => {
   const pw = typeof body.new_password === 'string' ? body.new_password : '';
   if (pw.length < 8) fail(400, 'New password must be at least 8 characters');
   if (pw.length > 200) fail(400, 'Password is too long');
-  const u = await get('SELECT id, banned, recovery_hash FROM users WHERE username = ? AND username != ?', [username, GHOST_NAME]);
+  const u = await get('SELECT id, banned, is_admin, recovery_hash, failed_logins, locked_until FROM users WHERE username = ? AND username != ?', [username, GHOST_NAME]);
+  await checkLock(u);
   const given = String(body.code || '');
   const byCode = u && sameHash(codeHash(given), u.recovery_hash || '');
-  const bySecret = u && ADMIN_SECRET && given.length === ADMIN_SECRET.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(ADMIN_SECRET));
-  if (!u || (!byCode && !bySecret)) fail(400, 'That username and recovery code don’t match');
+  // The admin code only resets admin accounts (the site owner's), never anyone else's.
+  const bySecret = u && u.is_admin && ADMIN_SECRET && given.length === ADMIN_SECRET.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(ADMIN_SECRET));
+  if (!u || (!byCode && !bySecret)) { await recordFailure(u); fail(400, 'That username and recovery code don’t match'); }
   if (u.banned) fail(403, 'This account has been suspended');
   const { salt, hash } = hashPassword(pw);
-  await batch([['UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?', [hash, salt, u.id]], ['DELETE FROM sessions WHERE user_id = ?', [u.id]]]);
+  await batch([['UPDATE users SET pw_hash = ?, pw_salt = ?, failed_logins = 0, locked_until = 0 WHERE id = ?', [hash, salt, u.id]], ['DELETE FROM sessions WHERE user_id = ?', [u.id]]]);
   if (bySecret && !byCode) await run('INSERT INTO admin_log (admin_id, admin_name, action, detail, created_at) VALUES (?, ?, ?, ?, ?)', [u.id, 'owner code', 'recover', `Password reset for @${username} with the admin code`, now()]);
   await setSession(res, req, u.id, body.remember !== false);
   return { ok: true, recovery_code: await issueRecoveryCode(u.id) };
@@ -464,6 +513,7 @@ route('POST', '/api/me/delete', async ({ me, body, res }) => {
   // Masked posts stay up but are handed to a ghost account, so their disappearing can't tie them to you.
   await batch([
     ['UPDATE posts SET user_id = ? WHERE user_id = ? AND anon = 1', [GHOST_ID, me.id]],
+    [`UPDATE posts SET anon_tag = NULL, anon_owner = NULL WHERE anon = 1 AND anon_tag IN (${marks(DATA_KEYS)})`, anonTags(me.id)],
     ['UPDATE notifications SET actor_id = ? WHERE actor_id = ? AND anon = 1', [GHOST_ID, me.id]],
   ]);
   const postIds = (await all('SELECT id FROM posts WHERE user_id = ?', [me.id])).map((r) => r.id);
@@ -556,6 +606,7 @@ route('GET', '/api/users/:name/posts', async ({ me, params, url }) => {
   }
   const where = tab === 'replies' ? 'p.reply_to IS NOT NULL' : tab === 'media' ? 'p.image IS NOT NULL' : tab === 'masked' ? '1 = 1' : 'p.reply_to IS NULL';
   if (!own && !me?.is_admin && (u.banned || (me && await blockedEither(me.id, u.id)))) return { items: [], next: null };
+  if (tab === 'masked') return page(`p.anon = 1 AND p.anon_tag IN (${marks(DATA_KEYS)})`, anonTags(u.id), me, { cursor });
   return page(`p.user_id = ? AND ${where}${anonClause} AND u.banned = 0`, [u.id], me, { cursor });
 });
 route('GET', '/api/users/:name/:list', async ({ params, me }) => {
@@ -598,8 +649,8 @@ route('GET', '/api/feed', async ({ me, url }) => {
   const blockArg = me?.id ?? 0;
   if (tab === 'following') {
     needAuth(me);
-    return page(`p.reply_to IS NULL${moodSql} AND ${VISIBLE} AND (p.user_id = ? OR (p.anon = 0 AND p.user_id IN (SELECT followee_id FROM follows WHERE follower_id = ?)))`,
-      [blockArg, me.id, me.id], me, { cursor });
+    return page(`p.reply_to IS NULL${moodSql} AND ${VISIBLE} AND (p.user_id = ? OR p.anon_tag IN (${marks(DATA_KEYS)}) OR (p.anon = 0 AND p.user_id IN (SELECT followee_id FROM follows WHERE follower_id = ?)))`,
+      [blockArg, me.id, ...anonTags(me.id), me.id], me, { cursor });
   }
   // "For you": engagement weighted by freshness, newest first as tie-breaker. Cursor is an offset.
   const t = now();
@@ -690,10 +741,10 @@ route('POST', '/api/posts', async ({ me, body }) => {
   for (const target of [replyTo, quoteOf].filter((t) => t && !t.anon)) {
     if (await get('SELECT 1 AS x FROM blocks WHERE blocker_id = ? AND blocked_id = ?', [target.user_id, me.id])) fail(403, 'You can’t reply to this account');
   }
-  const r = await run('INSERT INTO posts (user_id, body, image, image_alt, reply_to, repost_of, anon, mood, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [me.id, text, image, alt, replyTo?.id ?? null, quoteOf?.id ?? null, anon ? 1 : 0, mood, now()]);
-  if (replyTo) await notify(replyTo.user_id, me.id, 'reply', r.id, anon);
-  if (quoteOf) await notify(quoteOf.user_id, me.id, 'quote', r.id, anon);
+  const r = await run('INSERT INTO posts (user_id, body, image, image_alt, reply_to, repost_of, anon, anon_tag, anon_owner, mood, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [anon ? GHOST_ID : me.id, text, image, alt, replyTo?.id ?? null, quoteOf?.id ?? null, anon ? 1 : 0, anon ? anonTag(me.id) : null, anon ? seal(me.id) : null, mood, now()]);
+  if (replyTo) await notify(ownerId(replyTo), me.id, 'reply', r.id, anon);
+  if (quoteOf) await notify(ownerId(quoteOf), me.id, 'quote', r.id, anon);
   for (const name of extractMentions(text)) {
     const u = await get('SELECT id FROM users WHERE username = ?', [name]);
     if (u && u.id !== replyTo?.user_id) await notify(u.id, me.id, 'mention', r.id, anon);
@@ -703,7 +754,7 @@ route('POST', '/api/posts', async ({ me, body }) => {
 route('PATCH', '/api/posts/:id', async ({ me, params, body }) => {
   needAuth(me);
   const p = await rawPost(params.id);
-  if (p.user_id !== me.id) fail(403, 'You can only edit your own posts');
+  if (!isOwner(p, me)) fail(403, 'You can only edit your own posts');
   if (isPlainRepost(p)) fail(400, 'Reposts can’t be edited');
   if (now() - p.created_at > EDIT_WINDOW) fail(400, 'Posts can only be edited for 30 minutes');
   const text = cleanText(body.body, 280, 'Post');
@@ -732,8 +783,8 @@ route('GET', '/api/posts/:id', async ({ me, params }) => {
 route('DELETE', '/api/posts/:id', async ({ me, params }) => {
   needAuth(me);
   const p = await rawPost(params.id);
-  if (p.user_id !== me.id && !me.is_admin) fail(403, 'You can only delete your own posts');
-  if (p.user_id !== me.id) await audit(me, 'delete_post', `Deleted ${p.anon ? 'masked ' : ''}post #${p.id}`);
+  if (!isOwner(p, me) && !me.is_admin) fail(403, 'You can only delete your own posts');
+  if (!isOwner(p, me)) await audit(me, 'delete_post', `Deleted ${p.anon ? 'masked ' : ''}post #${p.id}`);
   // Only the post and its plain reposts go. Other people's replies and quotes stay ("post unavailable").
   const ids = [p.id, ...(await all("SELECT id FROM posts WHERE repost_of = ? AND body = '' AND image IS NULL", [p.id])).map((r) => r.id)];
   await deletePosts(ids);
@@ -746,7 +797,7 @@ route('POST', '/api/posts/:id/like', async ({ me, params, body }) => {
   const had = !!(await get('SELECT 1 AS x FROM likes WHERE user_id = ? AND post_id = ?', [me.id, p.id]));
   const on = want(body, had);
   if (!on && had) await run('DELETE FROM likes WHERE user_id = ? AND post_id = ?', [me.id, p.id]);
-  if (on && !had) { await run('INSERT OR IGNORE INTO likes (user_id, post_id, created_at) VALUES (?, ?, ?)', [me.id, p.id, now()]); await notify(p.user_id, me.id, 'like', p.id); }
+  if (on && !had) { await run('INSERT OR IGNORE INTO likes (user_id, post_id, created_at) VALUES (?, ?, ?)', [me.id, p.id, now()]); await notify(ownerId(p), me.id, 'like', p.id); }
   const n = await get('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?', [p.id]);
   return { liked: on, likes: n.n };
 });
@@ -758,7 +809,7 @@ route('POST', '/api/posts/:id/repost', async ({ me, params, body }) => {
   const mine = await get("SELECT id FROM posts WHERE user_id = ? AND repost_of = ? AND body = '' AND image IS NULL", [me.id, p.id]);
   const on = want(body, !!mine);
   if (!on && mine) await deletePosts([mine.id]);
-  if (on && !mine) { await run("INSERT INTO posts (user_id, body, repost_of, created_at) VALUES (?, '', ?, ?)", [me.id, p.id, now()]); await notify(p.user_id, me.id, 'repost', p.id); }
+  if (on && !mine) { await run("INSERT INTO posts (user_id, body, repost_of, created_at) VALUES (?, '', ?, ?)", [me.id, p.id, now()]); await notify(ownerId(p), me.id, 'repost', p.id); }
   const n = await get('SELECT COUNT(*) AS n FROM posts WHERE repost_of = ?', [p.id]);
   return { reposted: on, reposts: n.n };
 });
@@ -775,7 +826,7 @@ route('POST', '/api/posts/:id/bookmark', async ({ me, params, body }) => {
 route('POST', '/api/posts/:id/pin', async ({ me, params }) => {
   needAuth(me);
   const p = await rawPost(params.id);
-  if (p.user_id !== me.id) fail(403, 'You can only pin your own posts');
+  if (!isOwner(p, me)) fail(403, 'You can only pin your own posts');
   if (p.anon) fail(400, 'Anonymous posts can’t be pinned');
   const pinned = me.pinned_post_id === p.id;
   await run('UPDATE users SET pinned_post_id = ? WHERE id = ?', [pinned ? null : p.id, me.id]);
@@ -785,7 +836,7 @@ route('POST', '/api/posts/:id/report', async ({ me, params, body }) => {
   needAuth(me);
   rateLimit('report:' + me.id, 20, 3600e3);
   const p = await rawPost(params.id);
-  if (p.user_id === me.id) fail(400, 'You can’t report your own post');
+  if (isOwner(p, me)) fail(400, 'You can’t report your own post');
   const reason = cleanText(body.reason, 200, 'Reason') || 'No reason given';
   await run('INSERT OR IGNORE INTO reports (reporter_id, post_id, reason, created_at) VALUES (?, ?, ?, ?)', [me.id, p.id, reason, now()]);
   return { ok: true };
@@ -815,7 +866,7 @@ route('GET', '/api/dm', async ({ me }) => {
           FROM messages WHERE sender_id = ? OR recipient_id = ? GROUP BY other_id) c
     JOIN messages m ON m.id = c.last_id JOIN users u ON u.id = c.other_id
     WHERE u.banned = 0 ORDER BY c.last_id DESC LIMIT 100`, [me.id, me.id, me.id, me.id]);
-  return { items: rows.map((r) => ({ user: card(r), last: { body: r.body, created_at: r.created_at, mine: r.sender_id === me.id }, unread: r.unread })) };
+  return { items: rows.map((r) => ({ user: card(r), last: { body: unseal(r.body) ?? '…', created_at: r.created_at, mine: r.sender_id === me.id }, unread: r.unread })) };
 });
 route('GET', '/api/dm/:name', async ({ me, params, url }) => {
   needAuth(me);
@@ -827,7 +878,7 @@ route('GET', '/api/dm/:name', async ({ me, params, url }) => {
   [me.id, u.id, u.id, me.id, after]);
   await run('UPDATE messages SET read = 1 WHERE sender_id = ? AND recipient_id = ? AND read = 0', [u.id, me.id]);
   const blocked = await get('SELECT 1 AS x FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)', [me.id, u.id, u.id, me.id]);
-  return { user: card(u), can_send: !blocked && u.id !== me.id, items: rows.reverse().map((m) => ({ id: m.id, body: m.body, created_at: m.created_at, mine: m.sender_id === me.id })) };
+  return { user: card(u), can_send: !blocked && u.id !== me.id, items: rows.reverse().map((m) => ({ id: m.id, body: unseal(m.body) ?? '(message could not be decrypted)', created_at: m.created_at, mine: m.sender_id === me.id })) };
 });
 route('POST', '/api/dm/:name', async ({ me, params, body }) => {
   needAuth(me);
@@ -839,7 +890,7 @@ route('POST', '/api/dm/:name', async ({ me, params, body }) => {
     fail(403, 'You can’t message this account');
   const text = cleanText(body.body, 1000, 'Message');
   if (!text) fail(400, 'Message can’t be empty');
-  const r = await run('INSERT INTO messages (sender_id, recipient_id, body, created_at) VALUES (?, ?, ?, ?)', [me.id, u.id, text, now()]);
+  const r = await run('INSERT INTO messages (sender_id, recipient_id, body, created_at) VALUES (?, ?, ?, ?)', [me.id, u.id, seal(text), now()]);
   return { message: { id: r.id, body: text, created_at: now(), mine: true } };
 });
 
@@ -894,7 +945,7 @@ route('POST', '/api/admin/posts/:id/mask-unban', async ({ me, params }) => {
   needAdmin(me);
   const p = await rawPost(params.id);
   if (!p.anon) fail(400, 'That post isn’t masked');
-  await run('UPDATE users SET mask_banned = 0 WHERE id = ?', [p.user_id]);
+  await run('UPDATE users SET mask_banned = 0 WHERE id = ?', [ownerId(p)]);
   await audit(me, 'mask_unban', `Restored Mask mode for the author of masked post #${p.id}`);
   return { ok: true };
 });
@@ -904,7 +955,7 @@ route('POST', '/api/admin/posts/:id/mask-ban', async ({ me, params }) => {
   needAdmin(me);
   const p = await rawPost(params.id);
   if (!p.anon) fail(400, 'Use Suspend for posts with a name on them');
-  await run('UPDATE users SET mask_banned = 1 WHERE id = ?', [p.user_id]);
+  await run('UPDATE users SET mask_banned = 1 WHERE id = ?', [ownerId(p)]);
   await audit(me, 'mask_ban', `Turned off Mask mode for the author of masked post #${p.id}`);
   return { ok: true };
 });
@@ -923,7 +974,7 @@ async function serveImage(res, sql, args) {
 
 // ---------- static ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.json': 'application/json', '.woff2': 'font/woff2' };
 function serveStatic(req, res, pathname) {
   let file = path.normalize(path.join(PUBLIC, pathname === '/' ? 'index.html' : pathname));
   if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
@@ -934,8 +985,8 @@ function serveStatic(req, res, pathname) {
 
 // ---------- server ----------
 const SESSION_TTL = 90 * 864e5;
-const CSP = ["default-src 'self'", "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com", "script-src 'self'", "connect-src 'self'", "object-src 'none'", "base-uri 'none'",
+const CSP = ["default-src 'self'", "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'", "script-src 'self'", "connect-src 'self'", "object-src 'none'", "base-uri 'none'",
   "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 // Behind Render's proxy the real client is the LAST X-Forwarded-For entry (the proxy appends it);
 // earlier entries are whatever the client sent. Without a known proxy, use the socket address.
@@ -992,10 +1043,21 @@ const server = http.createServer(async (req, res) => {
 
 await db.batch(SCHEMA.split(';').map((s) => s.trim()).filter(Boolean), 'write');
 // Migrations for databases created by older versions.
-for (const sql of ['ALTER TABLE users ADD COLUMN recovery_hash TEXT', 'ALTER TABLE sessions ADD COLUMN expires_at INTEGER', 'ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1']) {
+for (const sql of ['ALTER TABLE posts ADD COLUMN anon_tag TEXT', 'ALTER TABLE posts ADD COLUMN anon_owner TEXT', 'ALTER TABLE users ADD COLUMN failed_logins INTEGER NOT NULL DEFAULT 0', 'ALTER TABLE users ADD COLUMN locked_until INTEGER NOT NULL DEFAULT 0', 'CREATE INDEX IF NOT EXISTS posts_anon_tag ON posts(anon_tag)', 'ALTER TABLE users ADD COLUMN recovery_hash TEXT', 'ALTER TABLE sessions ADD COLUMN expires_at INTEGER', 'ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1']) {
   try { await db.execute(sql); } catch (e) { if (!/duplicate column/i.test(String(e.message))) throw e; }
 }
 await run(`INSERT OR IGNORE INTO users (username, pw_hash, pw_salt, display_name, banned, show_online, created_at) VALUES (?, ?, ?, 'Masked', 1, 0, ?)`,
   [GHOST_NAME, crypto.randomBytes(32).toString('hex'), crypto.randomBytes(16).toString('hex'), now()]);
 const GHOST_ID = (await get('SELECT id FROM users WHERE username = ?', [GHOST_NAME])).id;
+// One-time upgrade of older data: move masked-post authors and DMs to the encrypted form.
+for (const p of await all('SELECT id, user_id FROM posts WHERE anon = 1 AND user_id != ? AND anon_owner IS NULL', [GHOST_ID]))
+  await run('UPDATE posts SET user_id = ?, anon_tag = ?, anon_owner = ? WHERE id = ?', [GHOST_ID, anonTag(p.user_id), seal(p.user_id), p.id]);
+await run('UPDATE notifications SET actor_id = ? WHERE anon = 1 AND actor_id != ?', [GHOST_ID, GHOST_ID]);
+for (const m of await all("SELECT id, body FROM messages WHERE body NOT LIKE 'v1:%'")) await run('UPDATE messages SET body = ? WHERE id = ?', [seal(m.body), m.id]);
+// Re-encrypt anything sealed with an older key so only DATA_KEY is needed from now on.
+const openWithPrimary = (v) => { try { const buf = Buffer.from(v.slice(3), 'base64'); const d = crypto.createDecipheriv('aes-256-gcm', DATA_KEYS[0], buf.subarray(0, 12)); d.setAuthTag(buf.subarray(12, 28)); d.update(buf.subarray(28)); d.final(); return true; } catch { return false; } };
+if (DATA_KEYS.length > 1) {
+  for (const m of await all("SELECT id, body FROM messages WHERE body LIKE 'v1:%'")) if (!openWithPrimary(m.body)) { const t = unseal(m.body); if (t !== null) await run('UPDATE messages SET body = ? WHERE id = ?', [seal(t), m.id]); }
+  for (const p of await all('SELECT id, anon_owner FROM posts WHERE anon = 1 AND anon_owner IS NOT NULL')) if (!openWithPrimary(p.anon_owner)) { const uid = unseal(p.anon_owner); if (uid) await run('UPDATE posts SET anon_owner = ?, anon_tag = ? WHERE id = ?', [seal(uid), anonTag(uid), p.id]); }
+}
 server.listen(PORT, () => console.log(`Asiaras is running at http://localhost:${PORT} (${process.env.TURSO_DATABASE_URL ? 'Turso' : 'local file'} database)`));

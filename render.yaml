@@ -17,3 +17,6 @@ services:
       # A long secret phrase. Enter it in Settings > Admin access to make your account an admin.
       - key: ADMIN_SECRET
         sync: false
+      # Encrypts DMs and masked-post authorship. Use Render's Generate button.
+      - key: DATA_KEY
+        sync: false

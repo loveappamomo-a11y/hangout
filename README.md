@@ -43,6 +43,17 @@ Open http://localhost:3000. Locally, data is stored in `data/hangout.db`, and th
    - `TURSO_DATABASE_URL`: the database URL
    - `TURSO_AUTH_TOKEN`: the token
    - `ADMIN_SECRET`: a long secret phrase that only you know
+   - `DATA_KEY`: a long random value (use Render's **Generate**). It encrypts DMs and masked-post authorship. Keep it safe: without it that data can't be read.
 3. Sign up on the live site, then go to **Settings > Admin access** and enter your `ADMIN_SECRET` to become admin.
 
 Without the Turso variables the app falls back to a local file, which Render's free plan erases on every restart.
+
+## Security
+
+- Passwords are hashed with scrypt; sessions and recovery codes are stored only as hashes.
+- **Encrypted at rest:** private messages and the link between a masked post and its author are encrypted (AES-256-GCM) with `DATA_KEY`, which lives only in the server environment. A stolen copy of the database can't read DMs or unmask masked posts.
+- Accounts lock for 15 minutes after 10 wrong passwords or recovery codes. Per-IP rate limits apply to logins, sign-ups, posts, DMs and reports.
+- The admin code can only reset admin accounts.
+- Strict Content-Security-Policy (no third-party scripts, styles or fonts), HSTS, no framing, JSON-only writes (CSRF protection), parameterised SQL everywhere.
+- Photo metadata (GPS, camera) is stripped on the server.
+- `npm test` runs 30 checks, including one that opens the raw database like an attacker would.

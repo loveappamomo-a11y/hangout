@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createClient } from '@libsql/client';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asiaras-test-'));
@@ -180,8 +181,12 @@ test('password recovery works with the recovery code or the owner code, and only
   assert.equal((await c.get('/api/me')).data.user, null, 'other sessions are logged out');
   const fresh = new Client();
   assert.equal((await fresh.post('/api/login', { username: 'forgetful', password: 'newpass123' })).status, 200);
-  const owner = await new Client().post('/api/recover', { username: 'forgetful', code: SECRET, new_password: 'ownerreset1' });
-  assert.equal(owner.status, 200, 'site owner can reset with the admin code');
+  const notOwner = await new Client().post('/api/recover', { username: 'forgetful', code: SECRET, new_password: 'ownerreset1' });
+  assert.equal(notOwner.status, 400, 'the admin code must not reset ordinary accounts');
+  const owner = await new Client().post('/api/recover', { username: 'admin_al', code: SECRET, new_password: 'password123' });
+  assert.equal(owner.status, 200, 'the site owner can reset their own admin account with the admin code');
+  users.admin_al = owner.status === 200 ? (() => { const c = new Client(); return c; })() : users.admin_al;
+  await users.admin_al.post('/api/login', { username: 'admin_al', password: 'password123' });
 });
 
 test('"keep me logged in" controls how long the login lasts', async () => {
@@ -189,6 +194,39 @@ test('"keep me logged in" controls how long the login lasts', async () => {
   assert.match(kept.headers.get('set-cookie'), /Max-Age=7776000/);
   const brief = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'reader', password: 'password123', remember: false }) });
   assert.doesNotMatch(brief.headers.get('set-cookie'), /Max-Age/);
+});
+
+test('10 wrong passwords lock the account for 15 minutes, from any address', async () => {
+  await new Client().post('/api/signup', { username: 'locky', password: 'rightpass1' });
+  for (let i = 0; i < 10; i++) assert.equal((await new Client().post('/api/login', { username: 'locky', password: 'wrong' + i })).status, 401);
+  const locked = await new Client().post('/api/login', { username: 'locky', password: 'rightpass1' });
+  assert.equal(locked.status, 429, 'even the right password is refused while locked');
+  assert.match(locked.data.error, /locked/);
+});
+
+test('a stolen copy of the database cannot read DMs or unmask masked posts', async () => {
+  const a = await signup('thief_target');
+  await a.post('/api/dm/reader', { body: 'my secret plan TOPSECRET42' });
+  const m = (await a.post('/api/posts', { body: 'masked confession ZEBRA99', anon: true })).data.post;
+  await a.post('/api/posts', { body: 'masked reply to reader', anon: true, reply_to: m.id });
+  const db = createClient({ url: pathToFileURL(path.join(dir, 'test.db')).href });
+  const me = (await db.execute({ sql: 'SELECT id FROM users WHERE username = ?', args: ['thief_target'] })).rows[0].id;
+  const msgs = (await db.execute('SELECT body FROM messages')).rows;
+  assert.ok(msgs.length > 0 && msgs.every((r) => String(r.body).startsWith('v1:')), 'every DM is encrypted');
+  assert.ok(!msgs.some((r) => String(r.body).includes('TOPSECRET42')), 'DM text is not readable');
+  const masked = (await db.execute('SELECT user_id, anon_owner, anon_tag FROM posts WHERE anon = 1')).rows;
+  assert.ok(masked.length > 0);
+  for (const r of masked) {
+    assert.notEqual(Number(r.user_id), Number(me), 'masked post is not stored under its author');
+    assert.ok(!String(r.anon_owner ?? '').includes(String(me)) || String(r.anon_owner).startsWith('v1:'), 'author link is encrypted');
+  }
+  const notes = (await db.execute('SELECT actor_id FROM notifications WHERE anon = 1')).rows;
+  assert.ok(notes.every((r) => Number(r.actor_id) !== Number(me)), 'masked alerts do not store the real author');
+  db.close();
+  const own = await a.get('/api/users/thief_target/posts?tab=masked');
+  assert.ok(own.data.items.some((p) => p.id === m.id && p.mine), 'the author can still see and manage their masked posts');
+  const thread = await users.reader.get('/api/dm/thief_target');
+  assert.ok(thread.text.includes('TOPSECRET42'), 'the recipient can still read the DM');
 });
 
 test('bad input returns clean errors, never 500', async () => {
