@@ -896,6 +896,8 @@ function onlineStrip() {
 // Night City: the last 24 hours of posts as a neon skyline.
 // Every post lights a window (colour = mood). Warmer posts (glows, passes, replies) sit on higher floors,
 // older posts on the left, newer on the right. The three warmest posts become neon signs on the rooftops.
+// Performance: no per-element blur/drop-shadow filters (glows are pre-built gradients), only a handful of
+// opacity/transform animations, and everything pauses while the city is off-screen or the tab is hidden.
 let skyRefresh = null;
 function nightCity() {
   const wrap = h('section', { class: 'sky city', 'aria-labelledby': 'sky-title' });
@@ -906,44 +908,87 @@ function nightCity() {
   const status = h('p', { class: 'sky-status', 'aria-live': 'polite' }, 'Switching on the city lights…');
   const head = h('div', { class: 'sky-head' }, h('h2', { id: 'sky-title' }, 'Night City'), status);
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'sky-svg', role: 'group', 'aria-label': 'Lit windows, one per post. Use the arrow keys to move between them and Enter to open one.' });
+
+  // ---- shared gradients (one set per mood colour; reused by every window) ----
+  const palette = { none: '#ffd27a', ...Object.fromEntries(Object.entries(MOODS).map(([k, m]) => [k, m.color])) };
   const defs = el('defs', {});
-  defs.innerHTML = `
-    <linearGradient id="bldg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a1d45"/><stop offset="1" stop-color="#130c22"/></linearGradient>
-    <linearGradient id="far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a2560" stop-opacity=".55"/><stop offset="1" stop-color="#1a1030" stop-opacity=".2"/></linearGradient>
-    <linearGradient id="street" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff4d8d" stop-opacity=".35"/><stop offset="1" stop-color="#ff4d8d" stop-opacity="0"/></linearGradient>
-    <filter id="neon" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`;
+  let g = `
+    <linearGradient id="nc-bldg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b1e4a"/><stop offset="1" stop-color="#120b22"/></linearGradient>
+    <linearGradient id="nc-bldg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#241840"/><stop offset="1" stop-color="#0f0a1d"/></linearGradient>
+    <linearGradient id="nc-far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3d2866" stop-opacity=".7"/><stop offset="1" stop-color="#1a1030" stop-opacity=".25"/></linearGradient>
+    <linearGradient id="nc-street" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a0f2e"/><stop offset="1" stop-color="#0b0716"/></linearGradient>
+    <linearGradient id="nc-haze" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff4d8d" stop-opacity="0"/><stop offset="1" stop-color="#ff4d8d" stop-opacity=".22"/></linearGradient>
+    <linearGradient id="nc-aurora" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6c4dff" stop-opacity="0"/><stop offset=".45" stop-color="#6c4dff" stop-opacity=".28"/><stop offset=".7" stop-color="#ff4d8d" stop-opacity=".18"/><stop offset="1" stop-color="#ff4d8d" stop-opacity="0"/></linearGradient>
+    <radialGradient id="nc-moon"><stop offset="0" stop-color="#fff3dc" stop-opacity=".55"/><stop offset=".35" stop-color="#ffd9a8" stop-opacity=".18"/><stop offset="1" stop-color="#ffd9a8" stop-opacity="0"/></radialGradient>
+    <linearGradient id="nc-glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient>`;
+  for (const [k, c] of Object.entries(palette)) {
+    g += `<radialGradient id="nc-wg-${k}"><stop offset="0" stop-color="${c}" stop-opacity=".75"/><stop offset=".4" stop-color="${c}" stop-opacity=".22"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`;
+    g += `<linearGradient id="nc-rf-${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c}" stop-opacity=".55"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient>`;
+  }
+  defs.innerHTML = g;
   svg.append(defs);
-  // deterministic randomness so the skyline doesn't jump around between refreshes
+
   let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (let i = 0; i < 34; i++) svg.append(el('circle', { cx: (rnd() * W).toFixed(1), cy: (rnd() * H * 0.35).toFixed(1), r: (rnd() * 0.9 + 0.3).toFixed(2), class: 'star', style: `animation-delay:${(rnd() * 4).toFixed(2)}s` }));
-  svg.append(el('circle', { cx: W - 70, cy: 42, r: 16, class: 'moon' }));
-  const streetY = H - 26;
-  // far skyline silhouettes
+  const streetY = H - 34;
+  // ---- sky: aurora band, stars (two twinkle groups), moon with halo, drone ----
+  svg.append(el('path', { d: `M0 ${H * 0.28} C ${W * 0.3} ${H * 0.12}, ${W * 0.6} ${H * 0.36}, ${W} ${H * 0.16} L ${W} ${H * 0.3} C ${W * 0.6} ${H * 0.48}, ${W * 0.3} ${H * 0.26}, 0 ${H * 0.4} Z`, fill: 'url(#nc-aurora)', 'aria-hidden': 'true' }));
+  const starsA = el('g', { class: 'stars a', 'aria-hidden': 'true' }), starsB = el('g', { class: 'stars b', 'aria-hidden': 'true' });
+  for (let i = 0; i < 46; i++) (i % 2 ? starsA : starsB).append(el('circle', { cx: (rnd() * W).toFixed(1), cy: (rnd() * H * 0.42).toFixed(1), r: (rnd() * 0.9 + 0.3).toFixed(2), fill: '#fff' }));
+  svg.append(starsA, starsB);
+  const mx = W - 74, my = 44;
+  svg.append(el('circle', { cx: mx, cy: my, r: 46, fill: 'url(#nc-moon)', 'aria-hidden': 'true' }), el('circle', { cx: mx, cy: my, r: 14, fill: '#ffeccc', 'aria-hidden': 'true' }), el('circle', { cx: mx - 4, cy: my - 3, r: 3, fill: '#f3d9b0', opacity: '.6', 'aria-hidden': 'true' }));
+  const drone = el('g', { class: 'drone', 'aria-hidden': 'true' });
+  drone.append(el('rect', { x: -6, y: -1, width: 12, height: 2, rx: 1, fill: '#3a2b5c' }), el('circle', { cx: -6, cy: 0, r: 1.6, class: 'blink r' }), el('circle', { cx: 6, cy: 0, r: 1.6, class: 'blink g' }));
+  const droneLane = el('g', { transform: `translate(0 ${(H * 0.2).toFixed(0)})`, 'aria-hidden': 'true' }); droneLane.append(drone);
+  svg.append(droneLane);
+
+  // ---- far skyline with tiny dim windows for depth ----
   const far = el('g', { 'aria-hidden': 'true' });
-  for (let x = -10; x < W; ) { const w = 22 + rnd() * 34, top = streetY - 70 - rnd() * 90; far.append(el('rect', { x: x.toFixed(1), y: top.toFixed(1), width: w.toFixed(1), height: (streetY - top).toFixed(1), fill: 'url(#far)' })); x += w + 2; }
+  for (let x = -10; x < W; ) {
+    const w = 22 + rnd() * 34, top = streetY - 70 - rnd() * 95;
+    far.append(el('rect', { x: x.toFixed(1), y: top.toFixed(1), width: w.toFixed(1), height: (streetY - top).toFixed(1), fill: 'url(#nc-far)' }));
+    for (let k = 0; k < 4; k++) if (rnd() > 0.35) far.append(el('rect', { x: (x + 3 + rnd() * (w - 6)).toFixed(1), y: (top + 6 + rnd() * (streetY - top - 20)).toFixed(1), width: 1.6, height: 1.6, fill: '#ffcf8a', opacity: (0.25 + rnd() * 0.35).toFixed(2) }));
+    x += w + 2;
+  }
   svg.append(far);
-  // main buildings: a grid of window cells
-  const B = narrow ? 5 : 8, COLS = 2, CELL = narrow ? 26 : 22, PAD = narrow ? 6 : 5, ROWS = narrow ? 7 : 7;
+
+  // ---- main buildings ----
+  const B = narrow ? 5 : 8, COLS = 2, CELL = narrow ? 26 : 22, PAD = narrow ? 6 : 5, ROWS = 7;
   const gap = (W - 24 - B * (COLS * CELL + 2 * PAD)) / (B - 1);
   const buildings = [];
   const city = el('g', { 'aria-hidden': 'true' });
   for (let b = 0; b < B; b++) {
-    // Keep rooftops (and their neon signs) below the caption at the top of the scene.
-    const maxFloors = Math.floor((streetY - 104 - PAD * 2 - 8) / CELL);
+    const maxFloors = Math.floor((streetY - 108 - PAD * 2 - 8) / CELL);
     const floors = Math.max(3, Math.min(maxFloors, ROWS - 2 + Math.floor(rnd() * 3)) - (b % 3 === 1 ? 1 : 0));
     const bw = COLS * CELL + 2 * PAD, bx = 12 + b * (bw + gap), bh = floors * CELL + PAD * 2 + 8, by = streetY - bh;
-    city.append(el('rect', { x: bx, y: by, width: bw, height: bh, rx: 2, fill: 'url(#bldg)', class: 'bldg' }));
-    if (rnd() > 0.5) city.append(el('line', { x1: bx + bw / 2, y1: by, x2: bx + bw / 2, y2: by - 10 - rnd() * 10, class: 'antenna' }));
-    // unlit windows
+    city.append(el('rect', { x: bx, y: by, width: bw, height: bh, fill: b % 2 ? 'url(#nc-bldg)' : 'url(#nc-bldg2)' }),
+      el('rect', { x: bx, y: by, width: 2, height: bh, fill: '#8c6cff', opacity: '.22' }), // rim light
+      el('rect', { x: bx - 1, y: by - 2, width: bw + 2, height: 3, fill: '#3a2a5e' })); // roof cap
+    const roof = rnd();
+    if (roof < 0.33) { // water tower
+      const tx = bx + bw * 0.62;
+      city.append(el('rect', { x: tx - 6, y: by - 16, width: 12, height: 9, rx: 2, fill: '#2f2250' }), el('path', { d: `M${tx - 6} ${by - 16} L${tx} ${by - 21} L${tx + 6} ${by - 16} Z`, fill: '#3a2a5e' }),
+        el('line', { x1: tx - 4, y1: by - 7, x2: tx - 5, y2: by - 2, stroke: '#3a2a5e', 'stroke-width': 1 }), el('line', { x1: tx + 4, y1: by - 7, x2: tx + 5, y2: by - 2, stroke: '#3a2a5e', 'stroke-width': 1 }));
+    } else if (roof < 0.66) { // antenna with beacon
+      const ax = bx + bw * 0.3;
+      city.append(el('line', { x1: ax, y1: by - 2, x2: ax, y2: by - 22, stroke: '#4a3a70', 'stroke-width': 1.2 }), el('circle', { cx: ax, cy: by - 22, r: 1.6, class: 'beacon' }));
+    } else { // AC units
+      city.append(el('rect', { x: bx + 6, y: by - 6, width: 10, height: 5, fill: '#2f2250' }), el('rect', { x: bx + bw - 18, y: by - 5, width: 8, height: 4, fill: '#2f2250' }));
+    }
     for (let r = 0; r < floors; r++) for (let c = 0; c < COLS; c++)
-      city.append(el('rect', { x: bx + PAD + c * CELL + 4, y: by + PAD + 8 + r * CELL + 4, width: CELL - 8, height: CELL - 8, rx: 1.5, class: 'win-off' }));
+      city.append(el('rect', { x: bx + PAD + c * CELL + 4, y: by + PAD + 8 + r * CELL + 4, width: CELL - 8, height: CELL - 8, rx: 1.5, fill: '#fff', opacity: '.05' }));
     buildings.push({ bx, by, bw, floors });
   }
   svg.append(city);
-  svg.append(el('rect', { x: 0, y: streetY, width: W, height: 26, fill: 'url(#street)', 'aria-hidden': 'true' }));
-  svg.append(el('line', { x1: 0, y1: streetY + 0.5, x2: W, y2: streetY + 0.5, class: 'curb' }));
+  // ---- wet street with neon curb and haze ----
+  svg.append(el('rect', { x: 0, y: streetY, width: W, height: H - streetY, fill: 'url(#nc-street)', 'aria-hidden': 'true' }));
+  const reflections = el('g', { 'aria-hidden': 'true' });
+  svg.append(reflections);
+  svg.append(el('rect', { x: 0, y: streetY - 40, width: W, height: 40, fill: 'url(#nc-haze)', 'aria-hidden': 'true' }),
+    el('line', { x1: 0, y1: streetY + 0.5, x2: W, y2: streetY + 0.5, stroke: '#ff4d8d', 'stroke-width': 4, opacity: '.18', 'aria-hidden': 'true' }),
+    el('line', { x1: 0, y1: streetY + 0.5, x2: W, y2: streetY + 0.5, stroke: '#ff7aa8', 'stroke-width': 1.1, 'aria-hidden': 'true' }));
   const axis = el('g', { class: 'sky-axis', 'aria-hidden': 'true' });
-  for (const [x, label, anchor] of [[14, 'earlier', 'start'], [W - 14, 'now', 'end']]) { const t = el('text', { x, y: H - 7, 'text-anchor': anchor, 'font-size': narrow ? 14 : 11 }); t.textContent = label; axis.append(t); }
+  for (const [x, label, anchor] of [[14, 'earlier', 'start'], [W - 14, 'now', 'end']]) { const t = el('text', { x, y: H - 8, 'text-anchor': anchor, 'font-size': narrow ? 14 : 11 }); t.textContent = label; axis.append(t); }
   svg.append(axis);
   const lights = el('g', {});
   const signs = el('g', {});
@@ -965,9 +1010,9 @@ function nightCity() {
   const label = (l) => `${MOODS[l.mood] ? MOODS[l.mood].label + ' window' : 'Window'}: ${l.who}, ${agoPhrase(l.created_at)}${l.glow ? ', warmth ' + l.glow : ''}: ${l.snippet}`;
 
   const draw = ({ lanterns: posts, moods, total }) => {
-    clear(lights); clear(signs); clear(bar); winEls = [];
+    clear(lights); clear(signs); clear(reflections); clear(bar); winEls = [];
     if (!posts.length) {
-      const t = el('text', { x: W / 2, y: 70, 'text-anchor': 'middle', class: 'sky-empty' }); t.textContent = 'The city is dark. Light the first window.';
+      const t = el('text', { x: W / 2, y: 92, 'text-anchor': 'middle', class: 'sky-empty' }); t.textContent = 'The city is dark. Light the first window.';
       lights.append(t);
     }
     const capacity = buildings.reduce((n, b) => n + b.floors * COLS, 0);
@@ -979,7 +1024,6 @@ function nightCity() {
     const taken = new Set();
     const n = shown.length;
     const place = (l, i) => {
-      // building by time; floor by warmth (warmer = higher); then nearest free cell
       const b0 = n === 1 ? Math.floor(B / 2) : Math.round((i / (n - 1)) * (B - 1));
       const warmth = Math.sqrt(l.glow / maxGlow);
       for (let d = 0; d < B; d++) for (const b of [b0 - d, b0 + d]) {
@@ -998,18 +1042,23 @@ function nightCity() {
       if (!spot) return;
       const bd = buildings[spot.b];
       const x = bd.bx + PAD + spot.c * CELL, y = bd.by + PAD + 8 + spot.r * CELL;
-      const m = MOODS[l.mood];
+      const key = MOODS[l.mood] ? l.mood : 'none';
       const dim = state.mood && l.mood !== state.mood;
-      const a = el('a', { href: '#/p/' + l.id, class: 'win' + (dim ? ' dim' : ''), tabindex: i === n - 1 ? '0' : '-1', style: `--c:${m?.color || '#ffd27a'};animation-delay:-${(((l.id * 37) % 60) / 10).toFixed(1)}s`, 'aria-label': label(l) });
+      const flick = (l.id % 5 === 0) ? ' flick' : ''; // only a few windows flicker (cheap, and more natural)
+      const a = el('a', { href: '#/p/' + l.id, class: 'win' + (dim ? ' dim' : '') + flick, tabindex: i === n - 1 ? '0' : '-1', 'aria-label': label(l), style: `animation-delay:-${((l.id * 37) % 70) / 10}s` });
       const title = el('title', {}); title.textContent = `${l.who}: ${l.snippet}`;
       a.append(title,
         el('rect', { x: x - 2, y: y - 2, width: CELL + 4, height: CELL + 4, class: 'hit' }),
-        el('rect', { x: x + 3, y: y + 3, width: CELL - 6, height: CELL - 6, rx: 2, class: 'glow' }),
-        el('rect', { x: x + 4, y: y + 4, width: CELL - 8, height: CELL - 8, rx: 1.5, class: 'pane' }));
+        el('circle', { cx: x + CELL / 2, cy: y + CELL / 2, r: CELL * 0.95, fill: `url(#nc-wg-${key})`, class: 'halo' }),
+        el('rect', { x: x + 4, y: y + 4, width: CELL - 8, height: CELL - 8, rx: 1.5, fill: palette[key], class: 'pane' }),
+        el('rect', { x: x + 4, y: y + 4, width: CELL - 8, height: (CELL - 8) / 2, rx: 1.5, fill: 'url(#nc-glass)' }),
+        el('rect', { x: x + 4, y: y + 4 + (CELL - 8) / 2 - 0.5, width: CELL - 8, height: 1, fill: '#000', opacity: '.25' }));
       lights.append(a);
       winEls.push(a);
+      // reflection streak on the wet street below the window
+      if (!dim) reflections.append(el('rect', { x: x + 5, y: streetY + 2, width: CELL - 10, height: Math.min(26, 10 + (bd.floors - spot.r) * 2.5), fill: `url(#nc-rf-${key})`, opacity: '.7' }));
     });
-    // neon signs for the three warmest posts (one per building)
+    // neon signs for the three warmest posts (one per building); double-tube look without filters
     const used = new Set();
     [...shown].filter((l) => l.glow > 0).sort((a, b) => b.glow - a.glow).slice(0, 3).forEach((l) => {
       const i = shown.indexOf(l);
@@ -1017,15 +1066,21 @@ function nightCity() {
       if (used.has(b)) return;
       used.add(b);
       const bd = buildings[b];
-      const m = MOODS[l.mood];
-      const word = (m ? m.label : 'Hot').toUpperCase();
+      const key = MOODS[l.mood] ? l.mood : 'none';
+      const c = l.mood ? palette[key] : '#ff4d8d';
+      const word = (MOODS[l.mood]?.label || 'Hot').toUpperCase();
       const fs = narrow ? 11 : 9.5;
-      const sw = Math.max(bd.bw + 4, word.length * fs * 0.68 + 14), sx = bd.bx + bd.bw / 2 - sw / 2, sy = bd.by - 22;
+      const sw = Math.max(bd.bw + 4, word.length * fs * 0.7 + 16), sx = bd.bx + bd.bw / 2 - sw / 2, sy = bd.by - 30;
       const dim = state.mood && l.mood !== state.mood;
-      const a = el('a', { href: '#/p/' + l.id, class: 'neon' + (dim ? ' dim' : ''), style: `--c:${m?.color || '#ff4d8d'}`, 'aria-label': `Neon sign, hottest post: ${label(l)}` });
-      const t = el('text', { x: bd.bx + bd.bw / 2, y: sy + 12.5, 'text-anchor': 'middle', 'font-size': fs, class: 'neon-text' }); t.textContent = word;
-      a.append(el('line', { x1: bd.bx + 8, y1: sy + 18, x2: bd.bx + 8, y2: bd.by, class: 'neon-post' }), el('line', { x1: bd.bx + bd.bw - 8, y1: sy + 18, x2: bd.bx + bd.bw - 8, y2: bd.by, class: 'neon-post' }),
-        el('rect', { x: sx, y: sy, width: sw, height: 18, rx: 6, class: 'neon-frame', filter: 'url(#neon)' }), t);
+      const a = el('a', { href: '#/p/' + l.id, class: 'neon' + (dim ? ' dim' : ''), 'aria-label': `Neon sign, hottest post: ${label(l)}` });
+      const cx = bd.bx + bd.bw / 2, ty = sy + 13;
+      const glowText = el('text', { x: cx, y: ty, 'text-anchor': 'middle', 'font-size': fs, class: 'neon-text-glow', stroke: c }); glowText.textContent = word;
+      const text = el('text', { x: cx, y: ty, 'text-anchor': 'middle', 'font-size': fs, class: 'neon-text', fill: '#fff' }); text.textContent = word;
+      a.append(el('circle', { cx, cy: sy + 9, r: sw * 0.75, fill: `url(#nc-wg-${key})`, opacity: '.6', class: 'neon-aura' }),
+        el('line', { x1: bd.bx + 8, y1: sy + 18, x2: bd.bx + 8, y2: bd.by - 2, stroke: '#4a3a70', 'stroke-width': 1 }), el('line', { x1: bd.bx + bd.bw - 8, y1: sy + 18, x2: bd.bx + bd.bw - 8, y2: bd.by - 2, stroke: '#4a3a70', 'stroke-width': 1 }),
+        el('rect', { x: sx, y: sy, width: sw, height: 18, rx: 7, fill: 'rgba(10,6,22,.72)', stroke: c, 'stroke-width': 5, 'stroke-opacity': '.25' }),
+        el('rect', { x: sx, y: sy, width: sw, height: 18, rx: 7, fill: 'none', stroke: c, 'stroke-width': 1.5, class: 'neon-frame' }),
+        glowText, text);
       signs.append(a);
     });
     const counted = Object.values(moods).reduce((x, y) => x + y, 0);
@@ -1041,10 +1096,15 @@ function nightCity() {
   const load = () => api('/api/sky').then(draw).catch(() => { status.textContent = 'The city lights couldn’t load right now.'; });
   load();
   skyRefresh = load;
+  // Pause every animation while the city is off-screen (or the tab is hidden) to save battery and keep scrolling smooth.
+  const io = new IntersectionObserver(([e]) => wrap.classList.toggle('idle', !e.isIntersecting));
+  io.observe(wrap);
+  const onVis = () => wrap.classList.toggle('hidden-tab', document.hidden);
+  document.addEventListener('visibilitychange', onVis);
   // Rotating a phone or resizing across the phone breakpoint rebuilds the city at the right shape.
   const mq = matchMedia('(max-width: 759px)');
   let t;
-  const detach = () => { mq.removeEventListener('change', onBreakpoint); window.removeEventListener('resize', onBreakpoint); clearTimeout(t); };
+  const detach = () => { mq.removeEventListener('change', onBreakpoint); window.removeEventListener('resize', onBreakpoint); document.removeEventListener('visibilitychange', onVis); io.disconnect(); clearTimeout(t); };
   const onBreakpoint = () => {
     clearTimeout(t);
     t = setTimeout(() => {

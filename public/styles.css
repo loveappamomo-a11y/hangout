@@ -695,32 +695,38 @@ body.has-guestbar .app { padding-bottom: 130px; }
 .remember input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--brand); flex: none; }
 .remember small { display: block; font-weight: 500; color: var(--muted); font-size: 13px; }
 
-/* ---------- Night City (replaces the Lantern Sky) ---------- */
-.sky.city { background: radial-gradient(90% 60% at 85% 10%, rgba(255, 77, 141, .22), transparent 60%),
-  radial-gradient(80% 70% at 10% 0%, rgba(80, 70, 255, .30), transparent 65%), linear-gradient(180deg, #0b0718 0%, #170c2e 55%, #22103a 100%); }
-[data-theme="light"] .sky.city { background: radial-gradient(90% 60% at 85% 10%, rgba(255, 77, 141, .3), transparent 60%),
-  radial-gradient(80% 70% at 10% 0%, rgba(80, 70, 255, .38), transparent 65%), linear-gradient(180deg, #1c1238 0%, #2c1752 60%, #3d1a4c 100%); }
-.city .moon { fill: #ffe9c7; opacity: .85; filter: drop-shadow(0 0 10px rgba(255, 220, 170, .6)); }
-.city .bldg { stroke: rgba(160, 120, 255, .25); stroke-width: .8; }
-.city .antenna { stroke: rgba(200, 180, 255, .45); stroke-width: 1.2; }
-.city .win-off { fill: rgba(255, 255, 255, .045); }
-.city .curb { stroke: #ff4d8d; stroke-width: 1.2; opacity: .75; filter: drop-shadow(0 0 4px #ff4d8d); }
+/* ---------- Night City (v2: gradient glows, no per-element filters) ---------- */
+.sky.city { background: linear-gradient(180deg, #08051a 0%, #140b2e 50%, #23103c 100%); contain: layout paint; }
+[data-theme="light"] .sky.city { background: linear-gradient(180deg, #1a1036 0%, #2a1650 55%, #3b1a4c 100%); }
+.city .sky-svg { display: block; }
+.city .stars { animation: twinkle 5s ease-in-out infinite; }
+.city .stars.b { animation-delay: -2.5s; }
+@keyframes twinkle { 50% { opacity: .35; } }
+.city .drone { animation: fly 38s linear infinite; }
+@keyframes fly { from { transform: translateX(-30px); } to { transform: translateX(640px); } }
+.city .blink { animation: blink 1.6s steps(1, end) infinite; }
+.city .blink.r { fill: #ff5a5f; } .city .blink.g { fill: #3ddc97; animation-delay: -.8s; }
+.city .beacon { fill: #ff5a5f; animation: blink 2.4s steps(1, end) infinite; }
+@keyframes blink { 50% { opacity: .15; } }
 .win { cursor: pointer; }
 .win .hit { fill: transparent; }
-.win .glow { fill: var(--c); opacity: .45; filter: blur(3px); }
-.win .pane { fill: var(--c); filter: drop-shadow(0 0 3px var(--c)); animation: flicker 7s steps(1, end) infinite; }
-.win:hover .pane, .win:focus-visible .pane { fill: #fff; filter: drop-shadow(0 0 6px var(--c)) drop-shadow(0 0 2px #fff); }
+.win .halo { opacity: .85; transition: opacity .2s; }
+.win.flick .pane { animation: flicker 7s steps(1, end) infinite; }
+@keyframes flicker { 0%, 90%, 100% { opacity: 1; } 91% { opacity: .45; } 92% { opacity: 1; } 94% { opacity: .7; } }
+.win:hover .halo, .win:focus-visible .halo { opacity: 1; }
+.win:hover .pane, .win:focus-visible .pane { fill: #fff; }
 .win:focus { outline: none; }
 .win:focus-visible .hit { stroke: #fff; stroke-width: 1.5; }
-.win.dim, .neon.dim { opacity: .18; }
+.win.dim, .neon.dim { opacity: .16; }
 .win.dim:focus-visible { opacity: 1; }
-@keyframes flicker { 0%, 100% { opacity: 1; } 91% { opacity: 1; } 92% { opacity: .55; } 93% { opacity: 1; } 95% { opacity: .75; } }
 .neon { cursor: pointer; }
-.neon .neon-frame { fill: rgba(10, 6, 22, .65); stroke: var(--c); stroke-width: 1.6; }
-.neon .neon-text { fill: #fff; font-family: var(--display); font-weight: 800; letter-spacing: .14em; paint-order: stroke; stroke: var(--c); stroke-width: .6px; filter: drop-shadow(0 0 3px var(--c)) drop-shadow(0 0 6px var(--c)); animation: buzz 5s infinite; }
-.neon .neon-post { stroke: rgba(200, 180, 255, .35); stroke-width: 1; }
+.neon .neon-text, .neon .neon-text-glow { font-family: var(--display); font-weight: 800; letter-spacing: .14em; }
+.neon .neon-text-glow { fill: none; stroke-width: 3.5px; stroke-opacity: .45; stroke-linejoin: round; }
+.neon .neon-text, .neon .neon-text-glow, .neon .neon-frame { animation: buzz 6s infinite; }
+@keyframes buzz { 0%, 46%, 50%, 100% { opacity: 1; } 47% { opacity: .35; } 48% { opacity: 1; } 49% { opacity: .6; } }
 .neon:hover .neon-frame, .neon:focus-visible .neon-frame { stroke-width: 2.6; }
 .neon:focus { outline: none; }
-@keyframes buzz { 0%, 100% { opacity: 1; } 46% { opacity: 1; } 47% { opacity: .35; } 48% { opacity: 1; } 49% { opacity: .6; } 50% { opacity: 1; } }
 .city .sky-axis text { fill: rgba(255, 220, 235, .6); }
-@media (prefers-reduced-motion: reduce) { .win .pane, .neon .neon-text { animation: none; } }
+/* Paused while off-screen or in a background tab */
+.city.idle *, .city.hidden-tab * { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) { .city * { animation: none !important; } }
