@@ -593,6 +593,9 @@ route('GET', '/api/bookmarks', async ({ me, url }) => {
   needAuth(me);
   return page(`b.user_id = ? AND ${VISIBLE}`, [me.id, me.id], me, { extraFrom: 'JOIN bookmarks b ON b.post_id = p.id', cursor: cursorOf(url) });
 });
+// A fingerprint of the front-end files, so open tabs can tell when a new version is live.
+const APP_VERSION = crypto.createHash('sha256').update(['index.html', 'app.js', 'styles.css', 'moods.js'].map((f) => { try { return fs.readFileSync(path.join(PUBLIC, f)); } catch { return ''; } }).join('|')).digest('hex').slice(0, 12);
+route('GET', '/api/version', () => ({ version: APP_VERSION }));
 route('GET', '/api/sky', async ({ me }) => {
   // The Lantern Sky: every top-level post from the last 24 hours, as a lantern (mood colour, glow = warmth).
   const rows = await all(`${POST_SELECT} WHERE p.reply_to IS NULL AND p.created_at > ? AND ${VISIBLE}

@@ -849,7 +849,7 @@ function onlineStrip() {
   const online = state.trends?.online || [];
   if (!online.length) return null;
   return h('section', { class: 'card online-strip', 'aria-label': 'Online now' },
-    h('div', { class: 'strip' }, online.map((u) => h('a', { href: '#/u/' + u.username, title: u.display_name }, avatar(u, 54), h('span', null, u.display_name.split(' ')[0])))));
+    h('div', { class: 'strip' + (online.length < 4 ? ' few' : '') }, online.map((u) => h('a', { href: '#/u/' + u.username, title: u.display_name }, avatar(u, online.length < 4 ? 40 : 54), h('span', null, u.display_name.split(' ')[0])))));
 }
 // The Lantern Sky: every post from the last 24 hours floats up as a lantern.
 // Colour = mood, height and size = warmth (glows, passes, replies), left→right = time.
@@ -906,8 +906,9 @@ function lanternSky() {
       const warmth = Math.sqrt(l.glow / maxGlow);
       const jitter = ((l.id * 9301 + 49297) % 233280) / 233280;
       const x = n === 1 ? W / 2 : 46 + (i / (n - 1)) * (W - 92) + (jitter - 0.5) * 12;
-      const lane = i % 3; // three staggered lanes keep neighbouring lanterns apart
-      const y = Math.max(104, H - 44 - warmth * (H - 170) - lane * (narrow ? 44 : 30) - jitter * 10);
+      const lane = i % 3; // three staggered lanes keep neighbouring lanterns apart, even when all are warm
+      const gap = narrow ? 40 : 28, top = 104, bottom = H - 44;
+      const y = top + (1 - warmth) * (bottom - top - 2 * gap) + lane * gap + (jitter - 0.5) * 6;
       const s = (0.85 + warmth * 0.7) * crowd;
       const m = MOODS[l.mood];
       const dim = state.mood && l.mood !== state.mood;
@@ -932,7 +933,7 @@ function lanternSky() {
       h('button', { type: 'button', class: 'mchip' + (!state.mood ? ' on' : ''), 'aria-pressed': String(!state.mood), 'data-mood': '', onclick: () => setMood('') }, 'All moods'),
       Object.entries(MOODS).map(([k, m]) => h('button', { type: 'button', class: 'mchip' + (state.mood === k ? ' on' : ''), 'aria-pressed': String(state.mood === k), 'data-mood': k, style: { '--mood': m.color }, onclick: () => setMood(state.mood === k ? '' : k) },
         h('i', { 'aria-hidden': 'true' }), m.label, moods[k] ? h('small', null, String(moods[k])) : null)));
-    bar.append(h('div', { class: 'moodline' }, h('b', null, counted ? `${partOfDay()} feels ${MOODS[top[0]].label.toLowerCase()}` : `No moods yet ${partOfDay().toLowerCase().replace('this ', 'this ')}`), counted ? strip : null), chips);
+    bar.append(h('div', { class: 'moodline' }, h('b', null, counted ? `${partOfDay()} feels ${MOODS[top[0]].label.toLowerCase()}` : `No moods yet ${partOfDay().toLowerCase()}`), counted ? strip : null), chips);
   };
   const load = () => api('/api/sky').then(draw).catch(() => { status.textContent = 'The sky couldn’t load right now.'; });
   load();
@@ -1487,14 +1488,14 @@ async function render() {
   clearTimeout(spinner);
   if (my !== seq) return;
   clear(main).append(...view.childNodes);
-  if (!main.querySelector('h1')) main.prepend(h('h1', { class: 'sr-only' }, TITLES[r.name] || SITE));
+  if (!main.querySelector('h1')) main.prepend(h('h1', { class: 'sr-only' }, document.title.split(' · ')[0] || SITE));
 }
 
 window.addEventListener('hashchange', () => { closeModal(); window.scrollTo(0, 0); render(); });
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if ((localStorage.getItem('theme') || 'system') === 'system') setTheme('system'); });
 document.querySelector('.skip')?.addEventListener('click', (e) => { e.preventDefault(); const m = $('#main'); m.focus(); m.scrollIntoView(); });
 document.addEventListener('keydown', (e) => {
-  if (e.target.closest('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+  if (e.target?.closest?.('input, textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
   if (e.key === 'n' && state.me) { e.preventDefault(); openCompose(); }
   if (e.key === '/') { e.preventDefault(); location.hash = '#/explore'; }
   if (e.key === 'j' || e.key === 'k') {
@@ -1514,6 +1515,21 @@ setInterval(async () => {
   if (state.me && `${state.me.unread}/${state.me.unread_dm}` !== before) { renderTopbar(); renderTabbar(); }
 }, 30000);
 setInterval(() => { if (!document.hidden) loadSide().then(renderSide); }, 90000);
+
+// Tell people when a newer version has been deployed, so long-open tabs don't run old code.
+let bootVersion = null;
+async function checkVersion() {
+  try {
+    const { version } = await api('/api/version');
+    if (!bootVersion) { bootVersion = version; return; }
+    if (version !== bootVersion && !document.querySelector('.update-bar')) {
+      document.body.append(h('div', { class: 'update-bar', role: 'status' }, 'A new version of Asiaras is ready.',
+        h('button', { type: 'button', class: 'btn btn-solid', onclick: () => location.reload() }, 'Reload')));
+    }
+  } catch { /* offline */ }
+}
+setInterval(() => { if (!document.hidden) checkVersion(); }, 5 * 60e3);
+checkVersion();
 
 setTheme(localStorage.getItem('theme') || 'system');
 await Promise.all([loadMe(), loadSide()]);
