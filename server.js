@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS users (
   bio TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '',
   avatar TEXT, avatar_v INTEGER NOT NULL DEFAULT 0, banner TEXT, banner_v INTEGER NOT NULL DEFAULT 0,
   accent TEXT NOT NULL DEFAULT '#e11d48', pinned_post_id INTEGER,
-  is_admin INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, mask_banned INTEGER NOT NULL DEFAULT 0, show_online INTEGER NOT NULL DEFAULT 1,
+  is_admin INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, mask_banned INTEGER NOT NULL DEFAULT 0, show_online INTEGER NOT NULL DEFAULT 1, recovery_hash TEXT,
   created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
@@ -304,6 +304,17 @@ async function deletePosts(ids) {
   }
 }
 
+// Recovery codes: 16 easy-to-read characters, shown to the user once; only a hash is stored.
+const RC_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const newRecoveryCode = () => Array.from({ length: 4 }, () => Array.from({ length: 4 }, () => RC_ALPHABET[crypto.randomInt(RC_ALPHABET.length)]).join('')).join('-');
+const normCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const codeHash = (c) => crypto.createHash('sha256').update('asiaras-recovery:' + normCode(c)).digest('hex');
+const sameHash = (a, b) => !!a && !!b && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+async function issueRecoveryCode(userId) {
+  const code = newRecoveryCode();
+  await run('UPDATE users SET recovery_hash = ? WHERE id = ?', [codeHash(code), userId]);
+  return code;
+}
 const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 async function setSession(res, req, userId) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -375,7 +386,7 @@ route('POST', '/api/signup', async ({ body, req, res, ip }) => {
     if (firstId === r.id) await run('UPDATE users SET is_admin = 1 WHERE id = ?', [r.id]);
   }
   await setSession(res, req, r.id);
-  return { ok: true };
+  return { ok: true, recovery_code: await issueRecoveryCode(r.id) };
 });
 route('POST', '/api/login', async ({ body, req, res, ip }) => {
   rateLimit('login:' + ip, 20, 900e3);
@@ -398,6 +409,32 @@ route('POST', '/api/logout-all', async ({ me, res }) => {
   await run('DELETE FROM sessions WHERE user_id = ?', [me.id]);
   res.setHeader('Set-Cookie', 'sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
   return { ok: true };
+});
+route('POST', '/api/recover', async ({ body, req, res, ip }) => {
+  // Forgot password: username + recovery code (or, for the site owner, the ADMIN_SECRET) + new password.
+  rateLimit('recover:' + ip, 10, 3600e3);
+  const username = String(body.username || '').trim().replace(/^@/, '');
+  const pw = typeof body.new_password === 'string' ? body.new_password : '';
+  if (pw.length < 8) fail(400, 'New password must be at least 8 characters');
+  if (pw.length > 200) fail(400, 'Password is too long');
+  const u = await get('SELECT id, banned, recovery_hash FROM users WHERE username = ? AND username != ?', [username, GHOST_NAME]);
+  const given = String(body.code || '');
+  const byCode = u && sameHash(codeHash(given), u.recovery_hash || '');
+  const bySecret = u && ADMIN_SECRET && given.length === ADMIN_SECRET.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(ADMIN_SECRET));
+  if (!u || (!byCode && !bySecret)) fail(400, 'That username and recovery code don’t match');
+  if (u.banned) fail(403, 'This account has been suspended');
+  const { salt, hash } = hashPassword(pw);
+  await batch([['UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?', [hash, salt, u.id]], ['DELETE FROM sessions WHERE user_id = ?', [u.id]]]);
+  if (bySecret && !byCode) await run('INSERT INTO admin_log (admin_id, admin_name, action, detail, created_at) VALUES (?, ?, ?, ?, ?)', [u.id, 'owner code', 'recover', `Password reset for @${username} with the admin code`, now()]);
+  await setSession(res, req, u.id);
+  return { ok: true, recovery_code: await issueRecoveryCode(u.id) };
+});
+route('POST', '/api/me/recovery-code', async ({ me, body }) => {
+  needAuth(me);
+  rateLimit('rc:' + me.id, 8, 900e3);
+  const u = await get('SELECT pw_hash, pw_salt FROM users WHERE id = ?', [me.id]);
+  if (String(body.password || '').length > 200 || !checkPassword(String(body.password || ''), u.pw_salt, u.pw_hash)) fail(400, 'Password is wrong');
+  return { recovery_code: await issueRecoveryCode(me.id) };
 });
 route('POST', '/api/admin/claim', async ({ me, body, ip }) => {
   needAuth(me);
@@ -442,7 +479,7 @@ route('GET', '/api/me', async ({ me }) => {
   const c = await get(`SELECT (SELECT COUNT(*) FROM notifications n JOIN users u ON u.id = n.actor_id WHERE n.user_id = ? AND n.read = 0 AND (n.anon = 1 OR (u.banned = 0 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = n.user_id AND b.blocked_id = n.actor_id) OR (b.blocker_id = n.actor_id AND b.blocked_id = n.user_id))))) AS unread,
     (SELECT COUNT(*) FROM messages m JOIN users s ON s.id = m.sender_id WHERE m.recipient_id = ? AND m.read = 0 AND s.banned = 0
       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = m.recipient_id AND b.blocked_id = m.sender_id) OR (b.blocker_id = m.sender_id AND b.blocked_id = m.recipient_id))) AS unread_dm`, [me.id, me.id]);
-  return { user: { ...(await profileOf(me, me)), is_admin: !!me.is_admin, mask_banned: !!me.mask_banned, show_online: !!me.show_online, pinned_post_id: me.pinned_post_id, unread: c.unread, unread_dm: c.unread_dm } };
+  return { user: { ...(await profileOf(me, me)), is_admin: !!me.is_admin, mask_banned: !!me.mask_banned, show_online: !!me.show_online, has_recovery: !!(await get('SELECT recovery_hash IS NOT NULL AS x FROM users WHERE id = ?', [me.id])).x, pinned_post_id: me.pinned_post_id, unread: c.unread, unread_dm: c.unread_dm } };
 });
 route('PATCH', '/api/me', async ({ me, body }) => {
   needAuth(me);
@@ -941,6 +978,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 await db.batch(SCHEMA.split(';').map((s) => s.trim()).filter(Boolean), 'write');
+// Migrations for databases created by older versions.
+for (const sql of ['ALTER TABLE users ADD COLUMN recovery_hash TEXT']) {
+  try { await db.execute(sql); } catch (e) { if (!/duplicate column/i.test(String(e.message))) throw e; }
+}
 await run(`INSERT OR IGNORE INTO users (username, pw_hash, pw_salt, display_name, banned, show_online, created_at) VALUES (?, ?, ?, 'Masked', 1, 0, ?)`,
   [GHOST_NAME, crypto.randomBytes(32).toString('hex'), crypto.randomBytes(16).toString('hex'), now()]);
 const GHOST_ID = (await get('SELECT id FROM users WHERE username = ?', [GHOST_NAME])).id;

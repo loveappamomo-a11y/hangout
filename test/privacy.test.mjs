@@ -166,6 +166,24 @@ test('photo metadata (EXIF/GPS) is stripped on upload', async () => {
   assert.ok(!Buffer.from(img).toString('latin1').includes('SECRET-GPS'));
 });
 
+test('password recovery works with the recovery code or the owner code, and only those', async () => {
+  const c = new Client();
+  const r = await c.post('/api/signup', { username: 'forgetful', password: 'password123' });
+  const code = r.data.recovery_code;
+  assert.match(code, /^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  const guest = new Client();
+  assert.equal((await guest.post('/api/recover', { username: 'forgetful', code: 'AAAA-BBBB-CCCC-DDDD', new_password: 'newpass123' })).status, 400);
+  const ok = await guest.post('/api/recover', { username: 'forgetful', code: code.toLowerCase().replace(/-/g, ' '), new_password: 'newpass123' });
+  assert.equal(ok.status, 200, ok.text);
+  assert.notEqual(ok.data.recovery_code, code, 'a fresh code is issued');
+  assert.equal((await new Client().post('/api/recover', { username: 'forgetful', code, new_password: 'again12345' })).status, 400, 'old code is single-use');
+  assert.equal((await c.get('/api/me')).data.user, null, 'other sessions are logged out');
+  const fresh = new Client();
+  assert.equal((await fresh.post('/api/login', { username: 'forgetful', password: 'newpass123' })).status, 200);
+  const owner = await new Client().post('/api/recover', { username: 'forgetful', code: SECRET, new_password: 'ownerreset1' });
+  assert.equal(owner.status, 200, 'site owner can reset with the admin code');
+});
+
 test('bad input returns clean errors, never 500', async () => {
   const guest = new Client();
   for (const url of ['/api/posts/abc', '/api/posts/-1', '/api/users/%E0%A4%A', '/api/posts/%E0%A4%A']) {

@@ -678,3 +678,14 @@ body.has-guestbar .app { padding-bottom: 130px; }
 .online-strip .strip.few a { flex-direction: row; width: auto; gap: 8px; font-size: 13px; }
 .online-strip .strip.few a span { max-width: 120px; }
 .update-bar { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--top) + 10px); z-index: 80; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 18px; border-radius: 999px; background: var(--card); border: 1px solid var(--lantern); box-shadow: var(--shadow); font-weight: 600; }
+
+/* ---------- show/hide password ---------- */
+.field.has-toggle input { padding-right: 52px; }
+.pw-toggle { position: absolute; right: 6px; top: 8px; width: 40px; height: 40px; border-radius: 12px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; }
+.pw-toggle:hover { color: var(--text); background: var(--hover); }
+.pw-toggle[aria-pressed="true"] { color: var(--lantern); }
+.pw-toggle .icon { width: 20px; height: 20px; }
+.field.has-toggle .hint { padding-right: 0; }
+
+/* ---------- recovery code ---------- */
+.rc-code { font: 800 24px/1.2 ui-monospace, 'SFMono-Regular', Consolas, monospace; letter-spacing: .08em; text-align: center; padding: 16px; border-radius: 16px; background: var(--card-2); border: 1px dashed var(--lantern); color: var(--text); user-select: all; word-break: break-all; }

@@ -50,6 +50,8 @@ const ICONS = {
   pass: '<path d="M4 12h12"/><path d="m12 6 6 6-6 6"/><path d="M20 5v14"/>',
   keep: '<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/><path d="M9.5 9.5 11 11l3.5-3.5"/>',
   moodic: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.2 1.5 3.5 1.5 3.5-1.5 3.5-1.5"/><path d="M9 9.5h.01M15 9.5h.01"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M10.7 5.1A9.7 9.7 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.4 3.4M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.6 9.6 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>',
   compass: '<circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36z"/>',
   sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
   flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
@@ -208,6 +210,46 @@ async function flatten(dataUrl) {
 // ---------- moods (Asiaras-only; colours tested for contrast in test/contrast.test.mjs) ----------
 const moodVars = (m) => ({ '--mood': MOODS[m].color, '--mood-day': MOODS[m].day, '--mood-night': MOODS[m].night });
 const moodChip = (m, extra = {}) => (MOODS[m] ? h('span', { class: 'mood-chip', style: moodVars(m), ...extra }, h('i', { 'aria-hidden': 'true' }), MOODS[m].label) : null);
+
+// Show/hide toggle for password boxes. Call after the form is built.
+function addPasswordToggles(root) {
+  for (const inp of root.querySelectorAll('input[type=password]')) {
+    const field = inp.closest('.field');
+    if (!field || field.querySelector('.pw-toggle')) continue;
+    field.classList.add('has-toggle');
+    const b = h('button', { type: 'button', class: 'pw-toggle', 'aria-label': 'Show password', 'aria-pressed': 'false', title: 'Show password' }, icon('eye'));
+    b.addEventListener('click', () => {
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      b.setAttribute('aria-pressed', String(show));
+      b.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      b.title = show ? 'Hide password' : 'Show password';
+      clear(b).append(icon(show ? 'eyeoff' : 'eye'));
+      inp.focus();
+    });
+    field.append(b);
+  }
+}
+
+// Shows a recovery code once, with copy + "I've saved it".
+function showRecoveryCode(code, { title = 'Save your recovery code', intro } = {}) {
+  return new Promise((resolve) => {
+    const m = $('#modal');
+    const copyBtn = h('button', { type: 'button', class: 'btn btn-outline', onclick: () => navigator.clipboard?.writeText(code).then(() => { copyBtn.textContent = 'Copied'; }, () => {}) }, icon('link'), 'Copy');
+    const done = h('button', { type: 'button', class: 'btn btn-brand btn-lg btn-block', onclick: () => m.close() }, 'I’ve saved it');
+    clear(m).append(h('div', { style: { padding: '26px 24px 24px' } },
+      h('h2', { id: 'modalTitle', style: { margin: '0 0 8px', fontSize: '22px' } }, title),
+      h('p', { class: 'muted', style: { margin: '0 0 16px' } }, intro || 'If you ever forget your password, this code lets you set a new one. Asiaras doesn’t use email, so keep it somewhere safe, like a notes app or password manager. It’s only shown once.'),
+      h('div', { class: 'rc-code', 'aria-label': 'Recovery code ' + code.split('').join(' ') }, code),
+      h('div', { style: { display: 'flex', gap: '10px', margin: '16px 0' } }, copyBtn),
+      done));
+    m.onclick = null;
+    m.addEventListener('cancel', (e) => e.preventDefault(), { once: true });
+    m.addEventListener('close', () => resolve(), { once: true });
+    if (!m.open) m.showModal();
+    done.focus();
+  });
+}
 
 // ---------- state ----------
 const state = { me: null, trends: null, suggest: [], route: { name: 'home' }, mood: '' };
@@ -384,7 +426,7 @@ function renderTabbar() {
 }
 function renderGuestbar() {
   const g = clear($('#guestbar'));
-  const show = !state.me && !['login', 'signup'].includes(state.route.name) && !sessionStorage.getItem('guestbarClosed');
+  const show = !state.me && !['login', 'signup', 'recover'].includes(state.route.name) && !sessionStorage.getItem('guestbarClosed');
   g.classList.toggle('show', show);
   document.body.classList.toggle('has-guestbar', show);
   if (show) g.append(h('div', { class: 'inner' },
@@ -851,8 +893,6 @@ function onlineStrip() {
   return h('section', { class: 'card online-strip', 'aria-label': 'Online now' },
     h('div', { class: 'strip' + (online.length < 4 ? ' few' : '') }, online.map((u) => h('a', { href: '#/u/' + u.username, title: u.display_name }, avatar(u, online.length < 4 ? 40 : 54), h('span', null, u.display_name.split(' ')[0])))));
 }
-// The Lantern Sky: every post from the last 24 hours floats up as a lantern.
-// Colour = mood, height and size = warmth (glows, passes, replies), left→right = time.
 // The Lantern Sky: posts from the last 24 hours float up as lanterns.
 // Colour = mood, height and size = warmth (glows, passes, replies), oldest on the left → newest on the right.
 let skyRefresh = null;
@@ -941,10 +981,21 @@ function lanternSky() {
   // Rotating a phone or resizing across the phone breakpoint redraws the sky at the right shape.
   const mq = matchMedia('(max-width: 759px)');
   let t;
-  const onBreakpoint = () => { clearTimeout(t); t = setTimeout(() => { if (wrap.isConnected && mq.matches !== narrow) wrap.replaceWith(lanternSky()); }, 150); };
+  const detach = () => { mq.removeEventListener('change', onBreakpoint); window.removeEventListener('resize', onBreakpoint); clearTimeout(t); };
+  const onBreakpoint = () => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      if (!wrap.isConnected || mq.matches === narrow) return;
+      const focusedId = document.activeElement?.closest?.('.lantern')?.getAttribute('href');
+      detach();
+      const fresh = lanternSky();
+      wrap.replaceWith(fresh);
+      if (focusedId) setTimeout(() => { const a = fresh.querySelector(`.lantern[href="${focusedId}"]`); if (a) { fresh.querySelectorAll('.lantern').forEach((x) => x.setAttribute('tabindex', '-1')); a.setAttribute('tabindex', '0'); a.focus(); } }, 700);
+    }, 150);
+  };
   mq.addEventListener('change', onBreakpoint);
   window.addEventListener('resize', onBreakpoint);
-  onLeave(() => { mq.removeEventListener('change', onBreakpoint); window.removeEventListener('resize', onBreakpoint); clearTimeout(t); if (skyRefresh === load) skyRefresh = null; });
+  onLeave(() => { detach(); if (skyRefresh === load) skyRefresh = null; });
   return wrap;
 }
 
@@ -1309,6 +1360,18 @@ function viewSettings(main) {
     catch (x) { err.textContent = x.message; }
   });
   main.append(pform);
+  const rpw = h('input', { id: 'rc-pw', type: 'password', autocomplete: 'current-password', placeholder: ' ' });
+  const rerr = h('div', { class: 'form-error', role: 'alert' });
+  const rform = h('form', { class: 'section', novalidate: true }, h('h2', null, 'Recovery code'),
+    h('p', null, state.me.has_recovery ? 'You have a recovery code. Make a new one if you lost it; the old one stops working.' : 'You don’t have a recovery code yet. Make one now so you can reset your password if you forget it.'),
+    h('div', { class: 'field' }, rpw, h('label', { for: 'rc-pw' }, 'Confirm with your password')), rerr,
+    h('button', { class: 'btn btn-solid', type: 'submit' }, state.me.has_recovery ? 'Make a new recovery code' : 'Make my recovery code'));
+  rform.addEventListener('submit', async (e) => {
+    e.preventDefault(); rerr.textContent = '';
+    try { const r = await api('/api/me/recovery-code', { method: 'POST', body: { password: rpw.value } }); rform.reset(); state.me.has_recovery = true; await showRecoveryCode(r.recovery_code); render(); }
+    catch (x) { rerr.textContent = x.message; }
+  });
+  main.append(rform);
   main.append(h('section', { class: 'section' }, h('h2', null, 'Sessions'), h('p', null, `You’re logged in as @${state.me.username}.`),
     h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
       h('button', { type: 'button', class: 'btn btn-outline', onclick: logout }, 'Log out'),
@@ -1411,11 +1474,11 @@ function viewAuth(main, mode) {
     if (signup && form.password.value.length < 8) { err.textContent = 'Password must be at least 8 characters.'; form.password.focus(); return; }
     const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
     try {
-      await api(signup ? '/api/signup' : '/api/login', { method: 'POST', body: { username, password: form.password.value, display_name: form.display_name?.value } });
+      const res = await api(signup ? '/api/signup' : '/api/login', { method: 'POST', body: { username, password: form.password.value, display_name: form.display_name?.value } });
       await Promise.all([loadMe(), loadSide()]);
       location.hash = '#/';
       toast(signup ? `Welcome to ${SITE}, ${state.me.display_name}!` : `Welcome back, ${state.me.display_name}`);
-      if (signup) setTimeout(openEditProfile, 450);
+      if (signup && res.recovery_code) setTimeout(() => showRecoveryCode(res.recovery_code).then(openEditProfile), 450);
     } catch (x) { err.textContent = x.message; btn.disabled = false; }
   });
   main.append(h('div', { class: 'auth' },
@@ -1423,7 +1486,38 @@ function viewAuth(main, mode) {
     h('h1', null, signup ? 'Join Asiaras' : 'Welcome back'),
     h('p', { class: 'lede' }, signup ? 'Make a profile, follow people, and post with your name or in Mask mode.' : 'Log in to see what your people are up to.'),
     form,
+    signup ? null : h('p', { class: 'alt', style: { marginTop: '14px' } }, h('a', { href: '#/recover' }, 'Forgot your password?')),
     h('p', { class: 'alt' }, signup ? 'Already have an account? ' : 'New here? ', h('a', { href: signup ? '#/login' : '#/signup' }, signup ? 'Log in' : 'Create an account'))));
+  setTimeout(() => form.querySelector('input')?.focus(), 30);
+}
+
+function viewRecover(main) {
+  if (state.me) { location.hash = '#/settings'; return; }
+  document.title = `Reset password · ${SITE}`;
+  const err = h('div', { class: 'form-error', role: 'alert' });
+  const field = (id, label, attrs, hint) => h('div', { class: 'field' }, h('input', { id, name: id, placeholder: ' ', ...attrs, 'aria-describedby': hint ? id + '-hint' : null }), h('label', { for: id }, label), hint ? h('div', { class: 'hint', id: id + '-hint' }, hint) : null);
+  const form = h('form', { novalidate: true },
+    field('username', 'Username', { autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false' }),
+    field('code', 'Recovery code', { autocomplete: 'one-time-code', autocapitalize: 'characters', spellcheck: 'false' }, 'The code you saved when you signed up, like K7Q2-M9XD-4PLA-8WNE. Site owner: you can use your admin code instead.'),
+    field('new_password', 'New password', { type: 'password', autocomplete: 'new-password' }, 'At least 8 characters.'),
+    err, h('button', { class: 'btn btn-brand btn-lg btn-block', type: 'submit' }, 'Set new password'));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); err.textContent = '';
+    if (form.new_password.value.length < 8) { err.textContent = 'New password must be at least 8 characters.'; form.new_password.focus(); return; }
+    const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
+    try {
+      const r = await api('/api/recover', { method: 'POST', body: { username: form.username.value, code: form.code.value.trim(), new_password: form.new_password.value } });
+      await Promise.all([loadMe(), loadSide()]);
+      location.hash = '#/';
+      toast('Password changed. You’re logged in.');
+      setTimeout(() => showRecoveryCode(r.recovery_code, { title: 'Your new recovery code', intro: 'Your old recovery code no longer works. Save this new one somewhere safe.' }), 400);
+    } catch (x) { err.textContent = x.message; btn.disabled = false; }
+  });
+  main.append(h('div', { class: 'auth' },
+    h('div', { class: 'logo-mark', style: { width: '52px', height: '52px', fontSize: '28px' }, 'aria-hidden': 'true' }, 'a'),
+    h('h1', null, 'Reset your password'),
+    h('p', { class: 'lede' }, 'Use the recovery code you saved when you made your account.'),
+    form, h('p', { class: 'alt' }, h('a', { href: '#/login' }, 'Back to log in'))));
   setTimeout(() => form.querySelector('input')?.focus(), 30);
 }
 
@@ -1449,7 +1543,7 @@ function parseRoute() {
   if (a === 'messages') return b ? { name: 'chat', user: b } : { name: 'messages' };
   if (a === 'u' && b) return ['followers', 'following'].includes(c) ? { name: 'follows', user: b, list: c } : { name: 'profile', user: b, tab: ['replies', 'media', 'likes', 'masked'].includes(c) ? c : 'posts' };
   if (a === 'p' && b) return { name: 'post', id: b };
-  if (['bookmarks', 'settings', 'admin', 'login', 'signup'].includes(a)) return { name: a };
+  if (['bookmarks', 'settings', 'admin', 'login', 'signup', 'recover'].includes(a)) return { name: a };
   return { name: 'notfound' };
 }
 
@@ -1482,6 +1576,7 @@ async function render() {
       case 'settings': viewSettings(view); break;
       case 'admin': await viewAdmin(view); break;
       case 'login': case 'signup': viewAuth(view, r.name); break;
+      case 'recover': viewRecover(view); break;
       default: document.title = `Not found · ${SITE}`; view.append(colhead({ title: 'Not found', back: true }), emptyState('This page wandered off', 'The link may be broken, or the page was removed.', h('a', { class: 'btn btn-brand btn-lg', href: '#/' }, 'Go home')));
     }
   } catch (x) {
@@ -1497,6 +1592,7 @@ async function render() {
   if (!main.querySelector('h1')) main.prepend(h('h1', { class: 'sr-only' }, document.title.split(' · ')[0] || SITE));
 }
 
+new MutationObserver(() => addPasswordToggles(document.body)).observe(document.body, { childList: true, subtree: true });
 window.addEventListener('hashchange', () => { closeModal(); window.scrollTo(0, 0); render(); });
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if ((localStorage.getItem('theme') || 'system') === 'system') setTheme('system'); });
 document.querySelector('.skip')?.addEventListener('click', (e) => { e.preventDefault(); const m = $('#main'); m.focus(); m.scrollIntoView(); });
