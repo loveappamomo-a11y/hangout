@@ -1,14 +1,18 @@
 {
-  "name": "hangout",
+  "name": "asiaras",
   "version": "1.0.0",
-  "description": "A free, self-hosted community social network: profiles, posts, likes, reposts, replies, follows, shoutbox.",
+  "description": "Asiaras: a free community social network with Mask mode (anonymous posting), DMs, alerts and moderation.",
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/"
   },
   "engines": {
     "node": ">=22.13"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
+  }
 }

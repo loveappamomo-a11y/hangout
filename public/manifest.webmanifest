@@ -1,0 +1,9 @@
+{
+  "name": "Asiaras",
+  "short_name": "Asiaras",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e0a17",
+  "theme_color": "#0e0a17",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

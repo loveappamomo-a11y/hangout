@@ -3,9 +3,17 @@ services:
     name: hangout
     runtime: node
     plan: free
-    buildCommand: "true"
+    buildCommand: npm ci --omit=dev
     startCommand: node server.js
-    healthCheckPath: /api/me
+    healthCheckPath: /api/trends
     envVars:
       - key: NODE_VERSION
         value: "24"
+      # Paste these from your Turso dashboard in Render > Environment. Without them the data is wiped on every restart.
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      # A long secret phrase. Enter it in Settings > Admin access to make your account an admin.
+      - key: ADMIN_SECRET
+        sync: false

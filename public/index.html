@@ -2,48 +2,31 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hangout — your people, your page</title>
-  <meta name="description" content="Make a profile, post what's on your mind, like and repost your friends.">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Asiaras</title>
+  <meta name="description" content="Asiaras: see what's happening, post (even anonymously), and talk with your people.">
+  <meta name="theme-color" content="#0e0a17">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <script src="/theme.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="topbar">
-    <div class="wrap topbar-inner">
-      <a class="logo" href="#/" aria-label="Hangout home"><span class="logo-mark">hang</span><span class="logo-out">out</span></a>
-      <form class="search" id="searchForm" role="search">
-        <label for="searchInput" class="sr-only">Search members</label>
-        <span class="search-icon" data-icon="search"></span>
-        <input id="searchInput" type="search" placeholder="Search members" autocomplete="off">
-      </form>
-      <div class="userlinks" id="userLinks"></div>
-    </div>
-    <nav class="mainnav" aria-label="Main">
-      <div class="wrap mainnav-inner" id="mainNav"></div>
-    </nav>
-  </header>
-
-  <div class="wrap banner" id="banner"></div>
-
-  <div class="wrap layout">
-    <aside class="col-left" id="colLeft" aria-label="Community"></aside>
-    <main class="col-main" id="main" tabindex="-1"></main>
-    <aside class="col-right" id="colRight" aria-label="Members"></aside>
+  <header class="topbar" id="topbar"></header>
+  <div class="app">
+    <aside class="lcol" id="left" aria-label="You"></aside>
+    <main class="center" id="main" tabindex="-1"></main>
+    <aside class="side" id="side" aria-label="Around Asiaras"></aside>
   </div>
-
-  <footer class="footer wrap">
-    <span>Hangout · built for your community</span>
-    <span id="footStats"></span>
-  </footer>
-
+  <nav class="tabbar" id="tabbar" aria-label="Primary"></nav>
+  <div class="guestbar" id="guestbar"></div>
+  <div class="menu" id="menu" role="menu" hidden></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <dialog id="modal" class="modal"></dialog>
-
+  <dialog id="modal" class="modal" aria-labelledby="modalTitle"></dialog>
   <script src="/app.js" type="module"></script>
 </body>
 </html>

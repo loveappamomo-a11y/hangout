@@ -1,47 +1,48 @@
-# Hangout
+# Asiaras
 
-A free, self-hosted community site in the style of the 2000s social portals: a three-column layout with a shoutbox, online members and a member of the day, plus modern social features.
+A free community social network with a "night market" look (plum night theme, cream day theme) and **Mask mode**, which lets anyone post or reply anonymously.
 
-**Features:** sign up and log in · profiles with a picture, banner, mood, bio, location, website and profile colour · posts with pictures · likes · reposts · quote posts · replies and threads · follow and unfollow · Everyone, Following and Popular feeds · #hashtags and trending tags · @mentions · notifications · shoutbox · member search · online members · random member · member of the day · new members · community stats · password change.
+## What makes it different
 
-It has **no dependencies**: Node's built-in SQLite stores everything in `data/hangout.db`.
+- **Lantern Sky.** The top of the home page is a live night sky. Every post from the last 24 hours floats as a lantern: its colour is the post's mood, and the more warmth it gets, the higher it rises. Click a lantern to open the post, and use the mood chips to filter the feed ("Tonight feels chill").
+- **Moods.** Tag any post as Glowing, Chill, Hyped, Soft, Blue, Fired up, Curious or Late-night.
+- **Glow, Pass, Keep.** Our own reactions: Glow (light up a post), Pass (share it with your followers) and Keep (save it privately).
+- **Mask mode.** Post or reply anonymously, with privacy enforced by the server and covered by automated tests.
 
-## Run it on your computer
+## Features
 
-You need Node.js 22.13 or newer (`node --version`).
+- **Buzzing** and **Following** timelines, a "new posts" pill, infinite scroll, and an **Online now** list (members only, with an opt-out)
+- Posts up to 280 characters with a photo and alt text, #tags, @mentions and links. You can edit a post for 30 minutes.
+- **Mask mode**: post or reply without your name. Nobody, admins included, can see who wrote a masked post. Admins can delete a masked post, or quietly turn off Mask mode for its author, without learning who it is. Only you can see your own masked posts, in a private **Masked** tab on your profile. If you delete your account, your masked posts stay up, detached from you.
+- Like, repost, quote, threaded replies, save, share, and pin a post to your profile
+- Follow, block, report
+- Private messages (Inbox)
+- Grouped alerts
+- Discover: rising tags, people and post search
+- Admin page: account lookup, suspend or restore (with confirmation), grouped reports, and an action log
+- Settings: night/day theme, online-status privacy, password, log out everywhere, delete account
+- Works on phones, tablets and desktops. Keyboard shortcuts: `n` new post, `/` search, `j`/`k` move between posts.
+
+## Run locally
+
+Needs Node.js 22.13+.
 
 ```powershell
+npm install
 node server.js
 ```
 
-Then open http://localhost:3000.
+Run the privacy and safety tests with `npm test`.
 
-## Put it online for free
+Open http://localhost:3000. Locally, data is stored in `data/hangout.db`, and the first account you create becomes the admin.
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/loveappamomo-a11y/hangout)
+## Hosting (free): Render + Turso
 
-`render.yaml` sets up a free Render web service. On Render's free plan, **the database is erased whenever the site restarts, redeploys, or sleeps after about 15 minutes with no visitors**. Use it for a demo, or pick a host below that keeps your data.
+1. **Turso**: create a database, copy its URL (`libsql://…`) and create an auth token.
+2. **Render**: in the service's **Environment** tab, set:
+   - `TURSO_DATABASE_URL`: the database URL
+   - `TURSO_AUTH_TOKEN`: the token
+   - `ADMIN_SECRET`: a long secret phrase that only you know
+3. Sign up on the live site, then go to **Settings > Admin access** and enter your `ADMIN_SECRET` to become admin.
 
-Other people can only sign up once it runs on a server. These free options work:
-
-| Host | Notes |
-|---|---|
-| **Render** (render.com), free web service | Easiest: connect a GitHub repo, start command `node server.js`. The free tier **wipes the disk on redeploy and sleeps when idle**, so accounts and posts get lost. Fine for a demo. |
-| **Fly.io**, small VM + 1 GB volume | Data survives. Mount a volume and set `DB_PATH=/data/hangout.db`. Needs a card on file, but a small app stays within the free allowance. |
-| **Oracle Cloud Always Free** VM | Truly free and data survives. More setup: install Node, run with `pm2`, put Caddy or nginx in front for HTTPS. |
-| Your own PC + **Cloudflare Tunnel** | Free. The site is online only while your PC is on. |
-
-Settings (environment variables):
-- `PORT`: the port to listen on (default 3000; hosts usually set it for you).
-- `DB_PATH`: where the database file lives (default `data/hangout.db`). Point it at a persistent disk.
-
-## Rename it
-
-Change `SITE` at the top of `public/app.js`, the `<title>` and logo in `public/index.html`, and the welcome text in `viewAuth` / `renderBanner`.
-
-## Before you launch publicly
-
-- Always serve it over HTTPS (Render, Fly and Cloudflare do this for you).
-- Pictures are stored inside the database. That's fine for a small community. For thousands of users, move them to object storage.
-- There is no moderation yet: no admin role, reporting or blocking. Add those before you open it to strangers.
-- Back up `data/hangout.db` regularly.
+Without the Turso variables the app falls back to a local file, which Render's free plan erases on every restart.
