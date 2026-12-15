@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS users (
   accent TEXT NOT NULL DEFAULT '#e11d48', pinned_post_id INTEGER,
   is_admin INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, mask_banned INTEGER NOT NULL DEFAULT 0, show_online INTEGER NOT NULL DEFAULT 1, recovery_hash TEXT,
   created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, remember INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 CREATE TABLE IF NOT EXISTS posts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, body TEXT NOT NULL DEFAULT '', image TEXT,
@@ -316,11 +316,18 @@ async function issueRecoveryCode(userId) {
   return code;
 }
 const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
-async function setSession(res, req, userId) {
-  const token = crypto.randomBytes(32).toString('hex');
-  await run('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)', [tokenHash(token), userId, now()]);
+// "Keep me logged in": remembered sessions last 90 days and slide forward with use;
+// others end when the browser closes (no Max-Age) and expire on the server after 24 hours.
+const REMEMBER_TTL = 90 * 864e5, SHORT_TTL = 864e5;
+function sessionCookie(req, token, remember) {
   const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `sid=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 90}${secure}`);
+  return `sid=${token}; HttpOnly; Path=/; SameSite=Lax${remember ? `; Max-Age=${REMEMBER_TTL / 1000}` : ''}${secure}`;
+}
+async function setSession(res, req, userId, remember = true) {
+  const token = crypto.randomBytes(32).toString('hex');
+  await run('INSERT INTO sessions (token, user_id, created_at, expires_at, remember) VALUES (?, ?, ?, ?, ?)',
+    [tokenHash(token), userId, now(), now() + (remember ? REMEMBER_TTL : SHORT_TTL), remember ? 1 : 0]);
+  res.setHeader('Set-Cookie', sessionCookie(req, token, remember));
 }
 
 async function profileOf(u, me) {
@@ -385,7 +392,7 @@ route('POST', '/api/signup', async ({ body, req, res, ip }) => {
     const firstId = (await get('SELECT MIN(id) AS id FROM users WHERE username != ?', [GHOST_NAME])).id;
     if (firstId === r.id) await run('UPDATE users SET is_admin = 1 WHERE id = ?', [r.id]);
   }
-  await setSession(res, req, r.id);
+  await setSession(res, req, r.id, body.remember !== false);
   return { ok: true, recovery_code: await issueRecoveryCode(r.id) };
 });
 route('POST', '/api/login', async ({ body, req, res, ip }) => {
@@ -395,7 +402,7 @@ route('POST', '/api/login', async ({ body, req, res, ip }) => {
   const ok = checkPassword(String(body.password || ''), u ? u.pw_salt : DUMMY.salt, u ? u.pw_hash : DUMMY.hash);
   if (!u || !ok) fail(401, 'Wrong username or password');
   if (u.banned) fail(403, 'This account has been suspended');
-  await setSession(res, req, u.id);
+  await setSession(res, req, u.id, body.remember !== false);
   return { ok: true };
 });
 route('POST', '/api/logout', async ({ req, res }) => {
@@ -426,7 +433,7 @@ route('POST', '/api/recover', async ({ body, req, res, ip }) => {
   const { salt, hash } = hashPassword(pw);
   await batch([['UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?', [hash, salt, u.id]], ['DELETE FROM sessions WHERE user_id = ?', [u.id]]]);
   if (bySecret && !byCode) await run('INSERT INTO admin_log (admin_id, admin_name, action, detail, created_at) VALUES (?, ?, ?, ?, ?)', [u.id, 'owner code', 'recover', `Password reset for @${username} with the admin code`, now()]);
-  await setSession(res, req, u.id);
+  await setSession(res, req, u.id, body.remember !== false);
   return { ok: true, recovery_code: await issueRecoveryCode(u.id) };
 });
 route('POST', '/api/me/recovery-code', async ({ me, body }) => {
@@ -966,7 +973,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && !(req.headers['content-type'] || '').startsWith('application/json')) fail(415, 'Expected JSON');
     const params = Object.fromEntries(match.r.keys.map((k, i) => [k, safeDecode(match.m[i + 1])]));
     const sid = parseCookies(req).sid;
-    let me = sid ? await get(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.created_at > ?`, [tokenHash(sid), now() - SESSION_TTL]) : null;
+    let me = sid ? await get(`SELECT ${USER_COLS}, s.remember AS s_remember, s.expires_at AS s_expires FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token = ? AND COALESCE(s.expires_at, s.created_at + ${SESSION_TTL}) > ?`, [tokenHash(sid), now()]) : null;
+    // Slide remembered sessions forward (at most once a day) so active people never get logged out.
+    if (me && me.s_remember && me.s_expires && me.s_expires - now() < REMEMBER_TTL - 864e5) {
+      run('UPDATE sessions SET expires_at = ? WHERE token = ?', [now() + REMEMBER_TTL, tokenHash(sid)]).catch(() => {});
+      res.setHeader('Set-Cookie', sessionCookie(req, sid, true));
+    }
     if (me && me.banned) me = null;
     if (me && now() - me.last_seen > 60e3) run('UPDATE users SET last_seen = ? WHERE id = ?', [now(), me.id]).catch(() => {});
     const body = req.method === 'GET' ? {} : await readBody(req);
@@ -979,7 +992,7 @@ const server = http.createServer(async (req, res) => {
 
 await db.batch(SCHEMA.split(';').map((s) => s.trim()).filter(Boolean), 'write');
 // Migrations for databases created by older versions.
-for (const sql of ['ALTER TABLE users ADD COLUMN recovery_hash TEXT']) {
+for (const sql of ['ALTER TABLE users ADD COLUMN recovery_hash TEXT', 'ALTER TABLE sessions ADD COLUMN expires_at INTEGER', 'ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1']) {
   try { await db.execute(sql); } catch (e) { if (!/duplicate column/i.test(String(e.message))) throw e; }
 }
 await run(`INSERT OR IGNORE INTO users (username, pw_hash, pw_salt, display_name, banned, show_online, created_at) VALUES (?, ?, ?, 'Masked', 1, 0, ?)`,

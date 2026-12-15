@@ -184,6 +184,13 @@ test('password recovery works with the recovery code or the owner code, and only
   assert.equal(owner.status, 200, 'site owner can reset with the admin code');
 });
 
+test('"keep me logged in" controls how long the login lasts', async () => {
+  const kept = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'reader', password: 'password123', remember: true }) });
+  assert.match(kept.headers.get('set-cookie'), /Max-Age=7776000/);
+  const brief = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'reader', password: 'password123', remember: false }) });
+  assert.doesNotMatch(brief.headers.get('set-cookie'), /Max-Age/);
+});
+
 test('bad input returns clean errors, never 500', async () => {
   const guest = new Client();
   for (const url of ['/api/posts/abc', '/api/posts/-1', '/api/users/%E0%A4%A', '/api/posts/%E0%A4%A']) {

@@ -1465,6 +1465,7 @@ function viewAuth(main, mode) {
     signup ? field('display_name', 'Your name', { maxlength: 50, autocomplete: 'name' }) : null,
     field('username', 'Username', { maxlength: 20, autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false', required: true }, signup ? '3–20 letters, numbers or underscores. This is your @handle.' : null),
     field('password', 'Password', { type: 'password', autocomplete: signup ? 'new-password' : 'current-password', required: true }, signup ? 'At least 8 characters.' : null),
+    h('label', { class: 'remember' }, h('input', { type: 'checkbox', name: 'remember', checked: true }), h('span', null, 'Keep me logged in', h('small', null, 'Untick on shared or public computers'))),
     err,
     h('button', { class: 'btn btn-brand btn-lg btn-block', type: 'submit' }, signup ? 'Create my account' : 'Log in'));
   form.addEventListener('submit', async (e) => {
@@ -1474,7 +1475,7 @@ function viewAuth(main, mode) {
     if (signup && form.password.value.length < 8) { err.textContent = 'Password must be at least 8 characters.'; form.password.focus(); return; }
     const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
     try {
-      const res = await api(signup ? '/api/signup' : '/api/login', { method: 'POST', body: { username, password: form.password.value, display_name: form.display_name?.value } });
+      const res = await api(signup ? '/api/signup' : '/api/login', { method: 'POST', body: { username, password: form.password.value, display_name: form.display_name?.value, remember: form.remember.checked } });
       await Promise.all([loadMe(), loadSide()]);
       location.hash = '#/';
       toast(signup ? `Welcome to ${SITE}, ${state.me.display_name}!` : `Welcome back, ${state.me.display_name}`);
@@ -1500,13 +1501,14 @@ function viewRecover(main) {
     field('username', 'Username', { autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false' }),
     field('code', 'Recovery code', { autocomplete: 'one-time-code', autocapitalize: 'characters', spellcheck: 'false' }, 'The code you saved when you signed up, like K7Q2-M9XD-4PLA-8WNE. Site owner: you can use your admin code instead.'),
     field('new_password', 'New password', { type: 'password', autocomplete: 'new-password' }, 'At least 8 characters.'),
+    h('label', { class: 'remember' }, h('input', { type: 'checkbox', name: 'remember', checked: true }), h('span', null, 'Keep me logged in', h('small', null, 'Untick on shared or public computers'))),
     err, h('button', { class: 'btn btn-brand btn-lg btn-block', type: 'submit' }, 'Set new password'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault(); err.textContent = '';
     if (form.new_password.value.length < 8) { err.textContent = 'New password must be at least 8 characters.'; form.new_password.focus(); return; }
     const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
     try {
-      const r = await api('/api/recover', { method: 'POST', body: { username: form.username.value, code: form.code.value.trim(), new_password: form.new_password.value } });
+      const r = await api('/api/recover', { method: 'POST', body: { username: form.username.value, code: form.code.value.trim(), new_password: form.new_password.value, remember: form.remember.checked } });
       await Promise.all([loadMe(), loadSide()]);
       location.hash = '#/';
       toast('Password changed. You’re logged in.');
