@@ -1,0 +1,14 @@
+{
+  "name": "hangout",
+  "version": "1.0.0",
+  "description": "A free, self-hosted community social network: profiles, posts, likes, reposts, replies, follows, shoutbox.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "MIT"
+}
