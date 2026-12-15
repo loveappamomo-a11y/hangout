@@ -372,7 +372,7 @@ function renderLeft() {
 function renderTabbar() {
   const bar = clear($('#tabbar'));
   const me = state.me;
-  const link = (key, label, href, ic, n) => h('a', { href, 'aria-label': label, 'aria-current': isActive(key) ? 'page' : null }, icon(ic), badge(n));
+  const link = (key, label, href, ic, n) => h('a', { href, 'aria-label': n ? `${label}, ${n} new` : label, 'aria-current': isActive(key) ? 'page' : null }, icon(ic), n ? h('span', { class: 'dot', 'aria-hidden': 'true' }, n > 99 ? '99+' : String(n)) : null);
   if (me) {
     bar.append(link('home', 'Home', '#/', 'home'), link('explore', 'Discover', '#/explore', 'compass'),
       h('button', { type: 'button', class: 'plus', 'aria-label': 'New post', onclick: () => openCompose() }, icon('plus')),
@@ -897,7 +897,7 @@ function lanternSky() {
       layer.append(t);
     }
     const inMood = state.mood ? (moods[state.mood] || 0) : 0;
-    status.textContent = !total ? 'No lanterns yet today.' : state.mood ? `${inMood} of ${plural(total, 'lantern')} feel ${MOODS[state.mood].label.toLowerCase()} today.` : `${plural(total, 'lantern')} from the last 24 hours${total > lanterns.length ? `, showing the newest ${lanterns.length}` : ''}.`;
+    status.textContent = !total ? 'No lanterns in the last 24 hours yet.' : state.mood ? `${inMood} of ${plural(total, 'lantern')} feel ${MOODS[state.mood].label.toLowerCase()} in the last 24 hours.` : `${plural(total, 'lantern')} from the last 24 hours${total > lanterns.length ? `, showing the newest ${lanterns.length}` : ''}.`;
     const maxGlow = Math.max(4, ...lanterns.map((l) => l.glow));
     const ordered = [...lanterns].sort((a, b) => a.created_at - b.created_at);
     const n = ordered.length;
@@ -906,7 +906,8 @@ function lanternSky() {
       const warmth = Math.sqrt(l.glow / maxGlow);
       const jitter = ((l.id * 9301 + 49297) % 233280) / 233280;
       const x = n === 1 ? W / 2 : 46 + (i / (n - 1)) * (W - 92) + (jitter - 0.5) * 12;
-      const y = Math.max(108, H - 48 - warmth * (H - 156) - jitter * 30);
+      const lane = i % 3; // three staggered lanes keep neighbouring lanterns apart
+      const y = Math.max(104, H - 44 - warmth * (H - 170) - lane * (narrow ? 44 : 30) - jitter * 10);
       const s = (0.85 + warmth * 0.7) * crowd;
       const m = MOODS[l.mood];
       const dim = state.mood && l.mood !== state.mood;
@@ -1486,6 +1487,7 @@ async function render() {
   clearTimeout(spinner);
   if (my !== seq) return;
   clear(main).append(...view.childNodes);
+  if (!main.querySelector('h1')) main.prepend(h('h1', { class: 'sr-only' }, TITLES[r.name] || SITE));
 }
 
 window.addEventListener('hashchange', () => { closeModal(); window.scrollTo(0, 0); render(); });

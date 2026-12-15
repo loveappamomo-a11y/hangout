@@ -133,6 +133,18 @@ test('blocks apply both ways to named posts and interactions', async () => {
   await users.blocker.post('/api/users/reader/block', { on: false });
 });
 
+test('blocking hides you from Online now and suggestions in both directions', async () => {
+  await users.blocker.get('/api/me'); // marks blocker as recently online
+  await users.blocker.post('/api/users/reader/block', { on: true });
+  const online = await users.reader.get('/api/trends');
+  assert.ok(!online.text.includes('"blocker"'), 'blocked user still sees the blocker online');
+  const sugg = await users.reader.get('/api/users?suggest=1&limit=50');
+  assert.ok(!sugg.data.items.some((u) => u.username === 'blocker'), 'blocker suggested to the person they blocked');
+  const sugg2 = await users.blocker.get('/api/users?suggest=1&limit=50');
+  assert.ok(!sugg2.data.items.some((u) => u.username === 'reader'), 'blocked person suggested to the blocker');
+  await users.blocker.post('/api/users/reader/block', { on: false });
+});
+
 test('deleting an account keeps masked posts up, detached from the account', async () => {
   const c = await signup('leaver');
   const m = (await c.post('/api/posts', { body: 'farewell masked words', anon: true })).data.post;

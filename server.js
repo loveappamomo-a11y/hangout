@@ -483,8 +483,8 @@ route('GET', '/api/users', async ({ me, url }) => {
   if (url.searchParams.get('suggest')) {
     const rows = await all(`SELECT ${USER_COLS}, 0 AS is_following, (SELECT COUNT(*) FROM follows f WHERE f.followee_id = u.id) AS fc FROM users u
       WHERE u.banned = 0 AND u.id != ? AND u.id NOT IN (SELECT followee_id FROM follows WHERE follower_id = ?)
-      AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
-      ORDER BY fc DESC, u.created_at DESC LIMIT ?`, [me?.id ?? 0, me?.id ?? 0, me?.id ?? 0, limit]);
+      AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?))
+      ORDER BY fc DESC, u.created_at DESC LIMIT ?`, [me?.id ?? 0, me?.id ?? 0, me?.id ?? 0, me?.id ?? 0, limit]);
     return { items: rows.map(card) };
   }
   const t = likeEsc(term);
@@ -617,7 +617,7 @@ route('GET', '/api/trends', async ({ me }) => {
   const trending = [...tagCounts].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([tag, count]) => ({ tag, count }));
   const stats = await get(`SELECT (SELECT COUNT(*) FROM users WHERE banned = 0) AS members,
     (SELECT COUNT(*) FROM posts WHERE NOT (repost_of IS NOT NULL AND body = '' AND image IS NULL)) AS posts`);
-  const online = me ? (await all(`SELECT ${USER_COLS} FROM users u WHERE u.banned = 0 AND u.show_online = 1 AND u.id != ? AND u.last_seen > ? ORDER BY u.last_seen DESC LIMIT 16`, [me.id, now() - 5 * 60e3])).map(card) : [];
+  const online = me ? (await all(`SELECT ${USER_COLS} FROM users u WHERE u.banned = 0 AND u.show_online = 1 AND u.id != ? AND u.last_seen > ? AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?)) ORDER BY u.last_seen DESC LIMIT 16`, [me.id, now() - 5 * 60e3, me.id, me.id])).map(card) : [];
   return { trending, stats, online };
 });
 
