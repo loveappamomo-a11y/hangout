@@ -251,8 +251,38 @@ function showRecoveryCode(code, { title = 'Save your recovery code', intro } = {
   });
 }
 
+// Soft navigation: a view can handle a route change in place (e.g. switching tabs) instead of a full re-render.
+// It returns true when it handled the change. Reset on every full render.
+// Keep a container's height while its content is swapped, so the page doesn't jump.
+function holdHeight(box, ms = 1500) {
+  box.style.minHeight = box.offsetHeight + 'px';
+  clearTimeout(box._hold);
+  box._hold = setTimeout(() => { box.style.minHeight = ''; }, ms);
+}
+function markTabs(head, isCurrent) {
+  head.querySelectorAll('.tabs a').forEach((a, i) => { if (isCurrent(a, i)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+}
+
+// Rebuild a view off-screen and swap in everything except the page header (kept in place, tabs re-marked).
+function softSwap(build) {
+  const main = $('#main');
+  const curHead = main.querySelector('.colhead');
+  const temp = h('div');
+  Promise.resolve(build(temp)).then(() => {
+    const newHead = temp.querySelector('.colhead');
+    if (curHead && newHead) {
+      const newLinks = newHead.querySelectorAll('.tabs a');
+      markTabs(curHead, (a, i) => newLinks[i]?.getAttribute('aria-current') === 'page');
+      newHead.remove();
+    }
+    holdHeight(main);
+    for (const c of [...main.children]) if (c !== curHead && !c.matches('h1.sr-only')) c.remove();
+    main.append(...temp.childNodes);
+  }).catch((x) => fail(x));
+}
+
 // ---------- state ----------
-const state = { me: null, trends: null, suggest: [], route: { name: 'home' }, mood: '' };
+const state = { me: null, trends: null, suggest: [], route: { name: 'home' }, mood: '', softNav: null };
 let cleanups = [];
 const onLeave = (fn) => cleanups.push(fn);
 
@@ -873,7 +903,11 @@ function feedList(loader, emptyEl, { renderItem = (p) => postCard(p) } = {}) {
     list.setAttribute('aria-busy', 'false');
     loading = false;
   };
-  const io = new IntersectionObserver((ents) => { if (ents.some((e) => e.isIntersecting)) load(); }, { rootMargin: '900px' });
+  let attached = false;
+  const io = new IntersectionObserver((ents) => {
+    if (sentinel.isConnected) attached = true; else if (attached) { io.disconnect(); return; }
+    if (ents.some((e) => e.isIntersecting)) load();
+  }, { rootMargin: '900px' });
   io.observe(sentinel);
   onLeave(() => io.disconnect());
   load();
@@ -1123,20 +1157,41 @@ function nightCity() {
 }
 
 function viewHome(main) {
-  const tab = state.me && state.route.tab === 'following' ? 'following' : 'foryou';
+  let tab = state.me && state.route.tab === 'following' ? 'following' : 'foryou';
   const moodQ = state.mood ? 'mood=' + state.mood : '';
-  main.append(colhead({ tabs: [['Buzzing', moodQ ? '#/?' + moodQ : '#/', tab === 'foryou'], ...(state.me ? [['Following', '#/?tab=following' + (moodQ ? '&' + moodQ : ''), tab === 'following']] : [])] }));
+  const head = colhead({ tabs: [['Buzzing', moodQ ? '#/?' + moodQ : '#/', tab === 'foryou'], ...(state.me ? [['Following', '#/?tab=following' + (moodQ ? '&' + moodQ : ''), tab === 'following']] : [])] });
+  main.append(head);
   main.append(nightCity());
   if (state.refocusMood !== undefined) { const m = state.refocusMood; state.refocusMood = undefined; setTimeout(() => document.querySelector(`.mchip[data-mood="${m}"]`)?.focus(), 400); }
   const strip = onlineStrip(); if (strip) main.append(strip);
   const pill = h('div', { class: 'newpill', 'aria-live': 'polite' });
   main.append(pill);
   if (state.me) main.append(composer({ onPosted: (p) => { homeFeed?.addPost(p); afterPost(p); toast(p.anon ? 'Posted in Mask mode' : 'Posted'); } }));
-  homeFeed = feedList((c) => api(`/api/feed?tab=${tab}&cursor=${c}${state.mood ? '&mood=' + state.mood : ''}`),
+  const feedBox = h('div', { class: 'feed tab-body' });
+  const makeFeed = () => feedList((c) => api(`/api/feed?tab=${tab}&cursor=${c}${state.mood ? '&mood=' + state.mood : ''}`),
     () => tab === 'following'
       ? (state.mood ? emptyState(`No ${MOODS[state.mood].label.toLowerCase()} posts yet`, 'Try another mood, or post one yourself.', null, 'moodic') : emptyState('Your circle is quiet', 'Follow a few people and their posts will show up here.', h('a', { class: 'btn btn-brand btn-lg', href: '#/explore?tab=people' }, 'Find people')))
       : state.mood ? emptyState(`No ${MOODS[state.mood].label.toLowerCase()} posts yet`, 'Try another mood, or post one yourself.', null, 'moodic') : emptyState(`Welcome to ${SITE}`, state.me ? 'Nobody has posted yet. Start things off above.' : 'Nobody has posted yet. Join and be the first.', state.me ? null : h('a', { class: 'btn btn-brand btn-lg', href: '#/signup' }, 'Create account')));
-  main.append(homeFeed.el);
+  homeFeed = makeFeed();
+  feedBox.append(homeFeed.el);
+  main.append(feedBox);
+  state.softNav = (r) => {
+    if (r.name !== 'home') return false;
+    const nextTab = state.me && r.tab === 'following' ? 'following' : 'foryou';
+    const moodChanged = r.mood !== state.mood;
+    tab = nextTab; state.mood = r.mood;
+    const q = state.mood ? 'mood=' + state.mood : '';
+    const links = head.querySelectorAll('.tabs a');
+    if (links[0]) links[0].setAttribute('href', q ? '#/?' + q : '#/');
+    if (links[1]) links[1].setAttribute('href', '#/?tab=following' + (q ? '&' + q : ''));
+    markTabs(head, (a, i) => (i === 0 ? tab === 'foryou' : tab === 'following'));
+    homeFeed = makeFeed();
+    holdHeight(feedBox);
+    clear(feedBox).append(homeFeed.el);
+    clear(pill);
+    if (moodChanged) skyRefresh?.().then(() => document.querySelector(`.mchip[data-mood="${state.mood}"]`)?.focus());
+    return true;
+  };
   const poll = setInterval(async () => {
     if (document.hidden || !homeFeed) return;
     try {
@@ -1150,6 +1205,7 @@ function viewHome(main) {
 
 async function viewExplore(main, params) {
   const q = params.get('q') || '';
+  state.softNav = (r) => (r.name === 'explore' && (r.params.get('q') || '') === q ? (softSwap((t) => viewExplore(t, r.params)), true) : false);
   const tab = params.get('tab') || (q ? 'top' : 'trending');
   const inp = h('input', { type: 'search', value: q, placeholder: `Search people, posts, #tags`, 'aria-label': `Search ${SITE}`, enterkeyhint: 'search' });
   const form = h('form', { class: 'searchbox', role: 'search', style: { flex: 1 } }, h('label', null, icon('search'), inp));
@@ -1178,6 +1234,7 @@ async function viewExplore(main, params) {
 
 async function viewNotifications(main, tab) {
   if (!state.me) return viewAuth(main, 'login');
+  state.softNav = (r) => (r.name === 'notifications' ? (softSwap((t) => viewNotifications(t, r.tab)), true) : false);
   main.append(colhead({ title: 'Alerts', tabs: [['Everything', '#/notifications', tab !== 'mentions'], ['Mentions & replies', '#/notifications/mentions', tab === 'mentions']] }));
   const verb = { like: 'lit up your post', repost: 'passed your post on', quote: 'quoted your post', reply: 'replied to you', mention: 'mentioned you', follow: 'followed you' };
   const ic = { like: 'lantern', repost: 'pass', quote: 'pen', reply: 'reply', mention: 'at', follow: 'userplus' };
@@ -1259,17 +1316,29 @@ async function viewProfile(main, name, tab) {
   const tabs = [['Posts', 'posts'], ['Replies', 'replies'], ['Photos', 'media'], ...(u.is_me ? [['Masked', 'masked'], ['Glowed', 'likes']] : [])];
   const ptabs = colhead({ tabs: tabs.map(([l, k]) => [l, `#/u/${u.username}${k === 'posts' ? '' : '/' + k}`, k === tab]) });
   ptabs.classList.add('static');
-  main.append(ptabs);
-  if (tab === 'posts' && pinned) { const c = postCard(pinned, { pinned: true }); if (c) main.append(c); }
-  const emptyMsg = {
+  const body = h('div', { class: 'feed tab-body' });
+  main.append(ptabs, body);
+  const emptyFor = (tab) => ({
     posts: u.is_me ? emptyState('Say hi to the world', 'Your posts will show up here. Masked posts stay private to you.', h('button', { type: 'button', class: 'btn btn-brand btn-lg', onclick: () => openCompose() }, 'Write your first post')) : emptyState(`@${u.username} hasn’t posted yet`, 'Check back soon.'),
     replies: emptyState(u.is_me ? 'No replies yet' : `@${u.username} hasn’t replied yet`, 'Replies to other posts show up here.'),
     media: emptyState('No photos yet', 'Posts with photos show up here.'),
     likes: emptyState('Nothing glowed yet', 'Tap Glow on posts you love. Only you can see this list.', null, 'lantern'),
     masked: emptyState('No masked posts', 'Posts you make in Mask mode are listed here. Only you can see this tab.', null, 'mask'),
-  }[tab];
-  main.append(feedList((c) => api(`/api/users/${encodeURIComponent(u.username)}/posts?tab=${tab}&cursor=${c}`), emptyMsg,
-    { renderItem: (p) => (pinned && p.id === pinned.id && tab === 'posts' ? null : postCard(p)) }).el);
+  }[tab]);
+  const showTab = (t) => {
+    markTabs(ptabs, (a, i) => tabs[i][1] === t);
+    holdHeight(body);
+    clear(body);
+    if (t === 'posts' && pinned) { const c = postCard(pinned, { pinned: true }); if (c) body.append(c); }
+    body.append(feedList((c) => api(`/api/users/${encodeURIComponent(u.username)}/posts?tab=${t}&cursor=${c}`), emptyFor(t),
+      { renderItem: (p) => (pinned && p.id === pinned.id && t === 'posts' ? null : postCard(p)) }).el);
+  };
+  showTab(tab);
+  state.softNav = (r) => {
+    if (r.name !== 'profile' || r.user.toLowerCase() !== u.username.toLowerCase()) return false;
+    showTab(r.tab);
+    return true;
+  };
 }
 function profileMenu(anchor, u) {
   const me = state.me;
@@ -1287,6 +1356,7 @@ function profileMenu(anchor, u) {
 }
 
 async function viewFollows(main, name, list) {
+  state.softNav = (r) => (r.name === 'follows' && r.user.toLowerCase() === name.toLowerCase() ? (softSwap((t) => viewFollows(t, r.user, r.list)), true) : false);
   const { user: u, items } = await api(`/api/users/${encodeURIComponent(name)}/${list}`);
   main.append(colhead({ title: u.display_name, sub: '@' + u.username, back: true,
     tabs: [['Followers', `#/u/${u.username}/followers`, list === 'followers'], ['Following', `#/u/${u.username}/following`, list === 'following']] }));
@@ -1676,6 +1746,7 @@ const TITLES = { home: 'Home', explore: 'Discover', notifications: 'Alerts', mes
 let seq = 0;
 async function render() {
   const my = ++seq;
+  state.softNav = null;
   for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
   closeMenu(false);
   state.route = parseRoute();
@@ -1718,7 +1789,17 @@ async function render() {
 }
 
 new MutationObserver(() => addPasswordToggles(document.body)).observe(document.body, { childList: true, subtree: true });
-window.addEventListener('hashchange', () => { closeModal(); window.scrollTo(0, 0); render(); });
+window.addEventListener('hashchange', () => {
+  closeModal();
+  const next = parseRoute();
+  if (state.softNav) {
+    let handled = false;
+    try { handled = state.softNav(next) === true; } catch { handled = false; }
+    if (handled) { state.route = next; renderTopbar(); renderTabbar(); return; }
+  }
+  window.scrollTo(0, 0);
+  render();
+});
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if ((localStorage.getItem('theme') || 'system') === 'system') setTheme('system'); });
 document.querySelector('.skip')?.addEventListener('click', (e) => { e.preventDefault(); const m = $('#main'); m.focus(); m.scrollIntoView(); });
 document.addEventListener('keydown', (e) => {
