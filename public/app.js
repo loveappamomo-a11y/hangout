@@ -52,6 +52,8 @@ const ICONS = {
   moodic: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.2 1.5 3.5 1.5 3.5-1.5 3.5-1.5"/><path d="M9 9.5h.01M15 9.5h.01"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   eyeoff: '<path d="M10.7 5.1A9.7 9.7 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.4 3.4M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.6 9.6 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>',
+  poll: '<path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V8"/><path d="M17 16v-8"/>',
+  roof: '<path d="M3 21h18"/><path d="M5 21V10l7-5 7 5v11"/><path d="M9 21v-5h6v5"/><path d="M12 5V2"/><path d="M10.5 2h3"/>',
   compass: '<circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36z"/>',
   sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
   flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
@@ -385,12 +387,13 @@ function renderTopbar() {
   const me = state.me;
   const nav = h('nav', { class: 'topnav', 'aria-label': 'Main' },
     [['home', 'Home', '#/', 'home'], ['explore', 'Discover', '#/explore', 'compass'],
+      ['rooftop', 'Rooftop', '#/rooftop', 'roof'],
       me && ['notifications', 'Alerts', '#/notifications', 'bell', me.unread], me && ['messages', 'Inbox', '#/messages', 'mail', me.unread_dm]]
       .filter(Boolean).map(([key, label, href, ic, n]) => h('a', { href, 'aria-current': isActive(key) ? 'page' : null, title: label }, icon(ic), h('span', { class: 'lbl' }, label), badge(n))));
   const q = h('input', { type: 'search', placeholder: 'Search', 'aria-label': `Search ${SITE}`, enterkeyhint: 'search' });
   const search = h('form', { class: 'top-search', role: 'search' }, icon('search'), q);
   search.addEventListener('submit', (e) => { e.preventDefault(); if (q.value.trim()) location.hash = '#/explore?q=' + encodeURIComponent(q.value.trim()); });
-  const right = h('div', { class: 'top-right' }, h('a', { class: 'icon-btn mobile-search', href: '#/explore', 'aria-label': 'Search' }, icon('search')));
+  const right = h('div', { class: 'top-right' }, h('a', { class: 'icon-btn mobile-search', href: '#/rooftop', 'aria-label': 'Rooftop live chat' }, icon('roof')), h('a', { class: 'icon-btn mobile-search', href: '#/explore', 'aria-label': 'Search' }, icon('search')));
   if (me) {
     right.append(search, h('button', { type: 'button', class: 'btn btn-brand', onclick: () => openCompose(), 'aria-label': 'New post' }, icon('plus'), h('span', { class: 'lbl hide-sm' }, 'Post')));
     const meBtn = menuButton('Account menu', { class: 'me-btn' });
@@ -410,6 +413,7 @@ function accountMenu(anchor) {
   openMenu(anchor, [
     { icon: 'user', label: 'Your profile', onClick: () => { location.hash = '#/u/' + me.username; } },
     { icon: 'keep', label: 'Kept posts', onClick: () => { location.hash = '#/bookmarks'; } },
+    { icon: 'mask', label: me.questions ? `Questions (${me.questions})` : 'Questions', onClick: () => { location.hash = '#/questions'; } },
     me.is_admin && { icon: 'shield', label: 'Admin', onClick: () => { location.hash = '#/admin'; } },
     { icon: dark ? 'sun' : 'moon', label: dark ? 'Switch to day' : 'Switch to night', onClick: () => setTheme(dark ? 'light' : 'dark') },
     { icon: 'settings', label: 'Settings', onClick: () => { location.hash = '#/settings'; } },
@@ -436,10 +440,11 @@ function renderLeft() {
   }
   const links = [['home', 'Home', '#/', 'home'], ['explore', 'Discover', '#/explore', 'compass'],
     me && ['notifications', 'Alerts', '#/notifications', 'bell'], me && ['messages', 'Inbox', '#/messages', 'mail'],
+    ['rooftop', 'Rooftop', '#/rooftop', 'roof'], me && ['questions', 'Questions', '#/questions', 'mask'],
     me && ['bookmarks', 'Kept', '#/bookmarks', 'keep'], me && ['profile', 'Profile', '#/u/' + me.username, 'user'],
     me?.is_admin && ['admin', 'Admin', '#/admin', 'shield'], ['settings', 'Settings', '#/settings', 'settings']].filter(Boolean);
   col.append(h('nav', { class: 'card shortcuts-card', 'aria-label': 'Shortcuts' }, h('div', { class: 'shortcuts' },
-    links.map(([key, label, href, ic]) => h('a', { href, 'aria-current': isActive(key) ? 'page' : null, title: label }, icon(ic), h('span', { class: 'lbl' }, label))))));
+    links.map(([key, label, href, ic]) => h('a', { href, 'aria-current': isActive(key) ? 'page' : null, title: label }, icon(ic), h('span', { class: 'lbl' }, label), key === 'questions' && me?.questions ? h('span', { class: 'count-pill', 'aria-label': `${me.questions} unanswered` }, String(me.questions)) : null)))));
 }
 function renderTabbar() {
   const bar = clear($('#tabbar'));
@@ -557,6 +562,8 @@ function composer({ placeholder = 'What’s on your mind?', reply_to = null, quo
   const submit = h('button', { class: 'btn btn-brand', type: 'submit', disabled: true }, label);
   const anonBtn = h('button', { type: 'button', class: 'anon-toggle', 'aria-pressed': 'false', 'aria-label': 'Mask mode: post without your name', title: 'Post without your name' }, h('span', { class: 'knob' }), icon('mask'), h('span', { class: 'lbl' }, 'Mask mode'), h('span', { class: 'lbl-short' }, 'Mask'));
   if (me.mask_banned) anonBtn.hidden = true;
+  const pollEd = reply_to || quote ? null : pollEditor();
+  const pollBtn = pollEd ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add a poll', title: 'Poll', 'aria-pressed': 'false', onclick: () => { pollEd.toggle(); pollBtn.setAttribute('aria-pressed', String(pollEd.active)); } }, icon('poll')) : null;
   const moodBtn = h('button', { type: 'button', class: 'mood-btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'Pick a mood', title: 'Mood' });
   const paintMood = () => { clear(moodBtn).append(mood ? moodChip(mood) : h('span', { class: 'mood-empty' }, icon('moodic'), h('span', { class: 'lbl' }, 'Mood'))); moodBtn.setAttribute('aria-label', mood ? `Mood: ${MOODS[mood].label}. Change mood` : 'Pick a mood'); };
   moodBtn.addEventListener('click', (e) => {
@@ -617,18 +624,18 @@ function composer({ placeholder = 'What’s on your mind?', reply_to = null, quo
     if (file) { e.preventDefault(); useFile(file); }
   });
   form.append(avatarSlot,
-    h('div', { class: 'composer-main' }, ta, note, preview,
+    h('div', { class: 'composer-main' }, ta, note, preview, pollEd?.el,
       quote ? quoteCard(quote, false) : null,
       h('div', { class: 'composer-tools' },
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add a photo', title: 'Photo', onclick: async () => { const f = await pickFile(); if (f) useFile(f); } }, icon('image')),
-        moodBtn, anonBtn, h('span', { class: 'spacer' }), num, ring, sr, submit)));
+        pollBtn, moodBtn, anonBtn, h('span', { class: 'spacer' }), num, ring, sr, submit)));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     submit.disabled = true;
     try {
       if (anon && image && image.startsWith('data:image/gif')) image = await flatten(image);
-      const { post } = await api('/api/posts', { method: 'POST', body: { body: ta.value, image, image_alt: alt, anon, mood, reply_to: reply_to?.id, quote_of: quote?.id } });
-      ta.value = ''; image = null; alt = ''; mood = ''; paintMood(); clear(preview);
+      const { post } = await api('/api/posts', { method: 'POST', body: { body: ta.value, image, image_alt: alt, anon, mood, reply_to: reply_to?.id, quote_of: quote?.id, poll: pollEd?.active ? pollEd.values() : undefined } });
+      ta.value = ''; image = null; alt = ''; mood = ''; paintMood(); clear(preview); if (pollEd) { pollEd.reset(); pollBtn.setAttribute('aria-pressed', 'false'); }
       if (anon) { anon = false; paintAnon(); }
       update();
       onPosted?.(post);
@@ -853,7 +860,7 @@ function postCard(p, opts = {}) {
           h('div', { class: 'hd' }, a.anon ? h('span', { class: 'anon-pill' }, icon('mask', 12), 'Posted in Mask mode') : '@' + a.username)),
         p.mood ? moodChip(p.mood) : null,
         more),
-      replying, body, media, quote,
+      replying, body, p.poll ? pollWidget(p) : null, media, quote,
       h('div', { class: 'stamp' }, h('time', { datetime: new Date(p.created_at).toISOString() }, fullTime(p.created_at)),
         p.edited_at ? h('span', null, ' · Edited ' + ago(p.edited_at)) : null,
         h('span', { class: 'stamp-counts' }, stampText(p))),
@@ -864,7 +871,7 @@ function postCard(p, opts = {}) {
     h('div', { class: 'left' }, avatarEl),
     h('div', { class: 'post-main' },
       opts.pinned ? h('div', { class: 'pinned-label' }, icon('pin'), 'Pinned') : null,
-      postHead(p, { menuFor }), replying, body, media, quote, actionsRow(p)));
+      postHead(p, { menuFor }), replying, body, p.poll ? pollWidget(p) : null, media, quote, actionsRow(p)));
   card.addEventListener('click', (e) => {
     if (e.target.closest('a,button') || getSelection().toString()) return;
     location.hash = '#/p/' + p.id;
@@ -1192,15 +1199,18 @@ function viewHome(main) {
     if (moodChanged) skyRefresh?.().then(() => document.querySelector(`.mchip[data-mood="${state.mood}"]`)?.focus());
     return true;
   };
-  const poll = setInterval(async () => {
+  const checkNew = async () => {
     if (document.hidden || !homeFeed) return;
     try {
       const { count } = await api(`/api/feed/latest?tab=${tab}&since=${homeFeed.topId()}`);
       clear(pill);
       if (count > 0) pill.append(h('button', { type: 'button', class: 'btn btn-brand', onclick: () => { scrollTo({ top: 0, behavior: 'smooth' }); render(); } }, icon('arrowup'), `${plural(count, 'new post')}`));
     } catch { /* offline */ }
-  }, 30000);
-  onLeave(() => { clearInterval(poll); homeFeed = null; });
+  };
+  const poll = setInterval(checkNew, 60000);
+  const onPost = () => setTimeout(checkNew, 300);
+  window.addEventListener('asiaras:post', onPost);
+  onLeave(() => { clearInterval(poll); window.removeEventListener('asiaras:post', onPost); homeFeed = null; });
 }
 
 async function viewExplore(main, params) {
@@ -1236,8 +1246,8 @@ async function viewNotifications(main, tab) {
   if (!state.me) return viewAuth(main, 'login');
   state.softNav = (r) => (r.name === 'notifications' ? (softSwap((t) => viewNotifications(t, r.tab)), true) : false);
   main.append(colhead({ title: 'Alerts', tabs: [['Everything', '#/notifications', tab !== 'mentions'], ['Mentions & replies', '#/notifications/mentions', tab === 'mentions']] }));
-  const verb = { like: 'lit up your post', repost: 'passed your post on', quote: 'quoted your post', reply: 'replied to you', mention: 'mentioned you', follow: 'followed you' };
-  const ic = { like: 'lantern', repost: 'pass', quote: 'pen', reply: 'reply', mention: 'at', follow: 'userplus' };
+  const verb = { question: 'sent you a masked question', answer: 'answered your question', like: 'lit up your post', repost: 'passed your post on', quote: 'quoted your post', reply: 'replied to you', mention: 'mentioned you', follow: 'followed you' };
+  const ic = { question: 'mask', answer: 'mask', like: 'lantern', repost: 'pass', quote: 'pen', reply: 'reply', mention: 'at', follow: 'userplus' };
   const list = h('div', { class: 'alerts' });
   const more = h('div', { class: 'loader' });
   let cursor = 0, any = false;
@@ -1255,7 +1265,7 @@ async function viewNotifications(main, tab) {
     const res = await api('/api/notifications?' + (tab === 'mentions' ? 'tab=mentions&' : '') + 'cursor=' + cursor);
     for (const n of group(res.items)) {
       any = true;
-      const href = n.type === 'follow' || !n.post_id ? (n.actor.anon ? '#/notifications' : '#/u/' + n.actor.username) : '#/p/' + n.post_id;
+      const href = n.type === 'question' ? '#/questions' : n.type === 'answer' ? `#/u/${n.actor.username}/qa` : n.type === 'follow' || !n.post_id ? (n.actor.anon ? '#/notifications' : '#/u/' + n.actor.username) : '#/p/' + n.post_id;
       const first = n.actor.anon ? 'A masked member' : n.actor.display_name;
       const others = n.actors.length - 1;
       list.append(h('a', { class: 'alert' + (n.read ? '' : ' unread'), href },
@@ -1299,6 +1309,8 @@ async function viewProfile(main, name, tab) {
   } else if (u.blocked) {
     actions.append(h('button', { type: 'button', class: 'btn btn-danger', onclick: async () => { try { await api(`/api/users/${u.username}/block`, { method: 'POST', body: { on: false } }); toast(`Unblocked @${u.username}`); render(); } catch (x) { fail(x); } } }, 'Unblock'));
   }
+  const extrasMount = h('div', { class: 'pf-extras' });
+  const askSlot = h('div');
   main.append(h('section', { class: 'profile-card' }, banner, h('div', { class: 'pf' },
     h('div', { class: 'pf-top' }, avatar(u, 120), actions),
     h('h2', null, u.display_name, adminBadge(u)),
@@ -1310,10 +1322,13 @@ async function viewProfile(main, name, tab) {
       h('span', null, icon('calendar'), 'Joined ' + new Date(u.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))),
     h('div', { class: 'counts' },
       h('a', { href: `#/u/${u.username}/followers` }, h('b', { id: 'followers-n' }, fmt(u.followers)), 'followers'),
-      h('a', { href: `#/u/${u.username}/following` }, h('b', null, fmt(u.following)), 'following')))));
+      h('a', { href: `#/u/${u.username}/following` }, h('b', null, fmt(u.following)), 'following')), extrasMount)));
+  profileExtras(u, extrasMount);
+  if (!u.is_me && !u.blocked && !u.blocks_you) api(`/api/users/${encodeURIComponent(u.username)}/extras`).then((x) => { if (x.ask_open) askSlot.append(askBox(u)); }).catch(() => {});
+  main.append(askSlot);
   if (u.blocks_you) { main.append(emptyState('You can’t see these posts', `@${u.username} has limited who can see their posts.`)); return; }
   if (u.blocked) { main.append(emptyState(`You blocked @${u.username}`, 'Unblock them to see their posts again.')); return; }
-  const tabs = [['Posts', 'posts'], ['Replies', 'replies'], ['Photos', 'media'], ...(u.is_me ? [['Masked', 'masked'], ['Glowed', 'likes']] : [])];
+  const tabs = [['Posts', 'posts'], ['Replies', 'replies'], ['Photos', 'media'], ['Q&A', 'qa'], ...(u.is_me ? [['Masked', 'masked'], ['Glowed', 'likes']] : [])];
   const ptabs = colhead({ tabs: tabs.map(([l, k]) => [l, `#/u/${u.username}${k === 'posts' ? '' : '/' + k}`, k === tab]) });
   ptabs.classList.add('static');
   const body = h('div', { class: 'feed tab-body' });
@@ -1329,6 +1344,11 @@ async function viewProfile(main, name, tab) {
     markTabs(ptabs, (a, i) => tabs[i][1] === t);
     holdHeight(body);
     clear(body);
+    if (t === 'qa') {
+      if (u.is_me) body.append(h('a', { class: 'notice', href: '#/questions' }, icon('mask', 16), state.me.questions ? ` You have ${plural(state.me.questions, 'unanswered question')}. Answer them →` : ' Your masked-question inbox →'));
+      body.append(feedList((c) => api(`/api/users/${encodeURIComponent(u.username)}/questions?cursor=${c}`), emptyState('No answered questions yet', u.is_me ? 'Answer questions from your inbox and they’ll show up here.' : `Ask @${u.username} something above. Their answers show up here.`, null, 'mask'), { renderItem: (q) => qaCard(q) }).el);
+      return;
+    }
     if (t === 'posts' && pinned) { const c = postCard(pinned, { pinned: true }); if (c) body.append(c); }
     body.append(feedList((c) => api(`/api/users/${encodeURIComponent(u.username)}/posts?tab=${t}&cursor=${c}`), emptyFor(t),
       { renderItem: (p) => (pinned && p.id === pinned.id && t === 'posts' ? null : postCard(p)) }).el);
@@ -1423,7 +1443,10 @@ async function viewChat(main, name) {
   document.title = `${u.display_name} · Inbox · ${SITE}`;
   const list = h('div', { class: 'bubbles', role: 'log', 'aria-live': 'polite', 'aria-label': `Conversation with ${u.display_name}` });
   let lastId = 0;
+  const seenIds = new Set();
   const add = (m) => {
+    if (seenIds.has(m.id)) return;
+    seenIds.add(m.id);
     lastId = Math.max(lastId, m.id);
     list.append(h('div', { class: 'bubble-row' + (m.mine ? ' mine' : '') }, h('div', { class: 'msg' }, rich(m.body)), h('div', { class: 'bubble-time', title: fullTime(m.created_at) }, ago(m.created_at))));
   };
@@ -1433,6 +1456,9 @@ async function viewChat(main, name) {
   const send = h('button', { type: 'submit', class: 'icon-btn', 'aria-label': 'Send', disabled: true }, icon('send'));
   ta.addEventListener('input', () => { send.disabled = !ta.value.trim(); ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!send.disabled) form.requestSubmit(); } });
+  let lastTyping = 0;
+  ta.addEventListener('input', () => { if (Date.now() - lastTyping > 3000 && ta.value.trim()) { lastTyping = Date.now(); api(`/api/dm/${encodeURIComponent(u.username)}/typing`, { method: 'POST' }).catch(() => {}); } });
+  const typing = h('div', { class: 'typing', 'aria-live': 'polite', hidden: true }, h('span', { class: 'dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), `${u.display_name} is typing…`);
   const form = h('form', { class: 'chat-form' }, ta, send);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1446,16 +1472,22 @@ async function viewChat(main, name) {
   });
   main.append(h('div', { class: 'chat' },
     colhead({ back: true, right: h('a', { class: 'chat-head-user', href: '#/u/' + u.username, style: { flex: 1 } }, avatar(u, 36), h('div', { style: { minWidth: 0 } }, h('div', { class: 'nm' }, h('span', null, u.display_name)), h('div', { class: 'hd', style: { fontSize: '13px' } }, '@' + u.username))) }),
-    list, form));
+    list, typing, form));
   requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; });
   setTimeout(() => ta.focus(), 0);
+  let typingTimer;
+  const onDm = (e) => { const d = e.detail; if (d.with.toLowerCase() !== u.username.toLowerCase()) return; const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80; list.querySelector('.empty')?.remove(); add(d.message); typing.hidden = true; if (atBottom || d.message.mine) list.scrollTop = list.scrollHeight; if (!d.message.mine) api(`/api/dm/${encodeURIComponent(u.username)}?after=${d.message.id - 1}`).catch(() => {}); };
+  const onTyping = (e) => { if (e.detail.from.toLowerCase() !== u.username.toLowerCase()) return; typing.hidden = false; clearTimeout(typingTimer); typingTimer = setTimeout(() => { typing.hidden = true; }, 4000); };
+  window.addEventListener('asiaras:dm', onDm);
+  window.addEventListener('asiaras:typing', onTyping);
+  onLeave(() => { window.removeEventListener('asiaras:dm', onDm); window.removeEventListener('asiaras:typing', onTyping); clearTimeout(typingTimer); });
   const poll = setInterval(async () => {
     if (document.hidden) return;
     try {
       const r = await api(`/api/dm/${encodeURIComponent(u.username)}?after=${lastId}`);
       if (r.items.length) { const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80; list.querySelector('.empty')?.remove(); r.items.forEach(add); if (atBottom) list.scrollTop = list.scrollHeight; }
     } catch { /* offline */ }
-  }, 4000);
+  }, 20000); // fallback; live updates normally arrive instantly
   onLeave(() => clearInterval(poll));
   if (state.me.unread_dm) loadMe().then(() => { renderTopbar(); renderTabbar(); });
 }
@@ -1538,8 +1570,12 @@ function viewSettings(main) {
     try { await api('/api/me', { method: 'PATCH', body: { show_online: onlineSw.checked } }); state.me.show_online = onlineSw.checked; toast(onlineSw.checked ? 'Others can see when you’re online' : 'Your online status is hidden'); }
     catch (x) { onlineSw.checked = !onlineSw.checked; fail(x); }
   } });
-  main.append(h('section', { class: 'section' }, h('h2', null, 'Privacy'), h('p', null, 'Choose whether you appear in “Online now”.'),
-    h('div', { class: 'choice' }, h('label', null, onlineSw, 'Show when I’m online'))));
+  const askSw = h('input', { type: 'checkbox', checked: state.me.ask_open, onchange: async () => {
+    try { await api('/api/me', { method: 'PATCH', body: { ask_open: askSw.checked } }); state.me.ask_open = askSw.checked; toast(askSw.checked ? 'People can send you masked questions' : 'Masked questions are off'); }
+    catch (x) { askSw.checked = !askSw.checked; fail(x); }
+  } });
+  main.append(h('section', { class: 'section' }, h('h2', null, 'Privacy'), h('p', null, 'Choose whether you appear in “Online now”, and whether people can ask you masked questions.'),
+    h('div', { class: 'choice' }, h('label', null, onlineSw, 'Show when I’m online'), h('label', null, askSw, 'Let people ask me masked questions'))));
   main.append(h('section', { class: 'section' }, h('h2', null, 'Profile'), h('p', null, 'Change your photo, cover, name, bio and colour.'),
     h('button', { type: 'button', class: 'btn btn-outline', onclick: () => openEditProfile() }, icon('pen'), 'Edit profile')));
   const err = h('div', { class: 'form-error', role: 'alert' });
@@ -1724,6 +1760,238 @@ async function logout() {
   render();
 }
 
+// ===================== Live updates (Server-Sent Events) =====================
+let live = null, liveFor = null;
+function connectLive() {
+  const who = state.me?.username || '';
+  if (live && liveFor === who) return;
+  live?.close();
+  liveFor = who;
+  live = new EventSource('/api/stream');
+  const on = (ev, fn) => live.addEventListener(ev, (e) => { try { fn(JSON.parse(e.data)); } catch { /* ignore */ } });
+  on('alert', async (d) => {
+    await loadMe(); renderTopbar(); renderTabbar(); renderLeft();
+    if (state.route.name !== 'notifications') toast(d.type === 'question' ? 'You got a new masked question' : 'New alert');
+  });
+  on('question', async () => { await loadMe(); renderLeft(); });
+  on('dm', async (d) => {
+    window.dispatchEvent(new CustomEvent('asiaras:dm', { detail: d }));
+    const viewing = state.route.name === 'chat' && state.route.user?.toLowerCase() === d.with.toLowerCase();
+    if (!viewing && !d.message.mine) { await loadMe(); renderTopbar(); renderTabbar(); toast(`New message from @${d.with}`); }
+  });
+  on('typing', (d) => window.dispatchEvent(new CustomEvent('asiaras:typing', { detail: d })));
+  on('counts', (d) => {
+    for (const card of document.querySelectorAll(`article.post[data-id="${d.id}"]`)) {
+      const set = (sel, n) => { const el = card.querySelector(`${sel} .n`); if (el) el.textContent = n ? fmt(n) : ''; };
+      set('.act.reply', d.replies); set('.act.repost', d.reposts); set('.act.like', d.likes);
+    }
+    skySoon();
+  });
+  on('poll', (d) => { for (const w of document.querySelectorAll(`.poll[data-post="${d.id}"]`)) w._update?.(d); });
+  on('post', () => { window.dispatchEvent(new CustomEvent('asiaras:post')); skySoon(); });
+  on('rooftop', (d) => window.dispatchEvent(new CustomEvent('asiaras:rooftop', { detail: d })));
+  on('rooftop-del', (d) => window.dispatchEvent(new CustomEvent('asiaras:rooftop-del', { detail: d })));
+}
+let skyTimer;
+const skySoon = () => { clearTimeout(skyTimer); skyTimer = setTimeout(() => skyRefresh?.(), 1500); };
+
+// ===================== Polls =====================
+function pollEditor() {
+  const box = h('div', { class: 'poll-editor', hidden: true });
+  const list = h('div', { class: 'poll-opts' });
+  const addBtn = h('button', { type: 'button', class: 'btn btn-outline btn-sm-x' }, icon('plus'), 'Add option');
+  const addOpt = (v = '') => {
+    const n = list.children.length + 1;
+    const inp = h('input', { class: 'poll-in', maxlength: 40, placeholder: `Option ${n}`, 'aria-label': `Poll option ${n}`, value: v });
+    list.append(inp);
+    addBtn.hidden = list.children.length >= 4;
+    return inp;
+  };
+  addBtn.addEventListener('click', () => addOpt().focus());
+  box.append(h('div', { class: 'poll-head' }, icon('poll'), h('b', null, 'Poll'), h('span', { class: 'muted' }, '2–4 options')), list, addBtn);
+  const reset = () => { clear(list); addOpt(); addOpt(); };
+  reset();
+  return {
+    el: box,
+    get active() { return !box.hidden; },
+    toggle() { box.hidden = !box.hidden; if (!box.hidden) list.querySelector('input')?.focus(); },
+    values() { return [...list.querySelectorAll('input')].map((i) => i.value.trim()).filter(Boolean); },
+    reset() { box.hidden = true; reset(); },
+  };
+}
+function pollWidget(p) {
+  const w = h('div', { class: 'poll', 'data-post': p.id, role: 'group', 'aria-label': 'Poll' });
+  let poll = p.poll;
+  const paint = () => {
+    clear(w);
+    const showResults = poll.voted !== null || p.mine || !state.me;
+    poll.options.forEach((o, i) => {
+      const pct = poll.total ? Math.round((o.votes / poll.total) * 100) : 0;
+      const color = MOODS[p.mood]?.color || 'var(--lantern)';
+      if (showResults) {
+        w.append(h('div', { class: 'poll-row' + (poll.voted === i ? ' picked' : '') },
+          h('span', { class: 'poll-bar', style: { width: pct + '%', '--c': color } }),
+          h('span', { class: 'poll-text' }, o.text, poll.voted === i ? h('span', { class: 'sr-only' }, ' (your vote)') : null, poll.voted === i ? icon('check', 14) : null),
+          h('span', { class: 'poll-pct' }, pct + '%')));
+      } else {
+        w.append(h('button', { type: 'button', class: 'poll-choice', onclick: async (e) => {
+          e.stopPropagation();
+          if (!requireLogin('vote in polls')) return;
+          try { const r = await api(`/api/posts/${p.id}/vote`, { method: 'POST', body: { idx: i } }); poll = r.poll; p.poll = poll; paint(); } catch (x) { fail(x); }
+        } }, o.text));
+      }
+    });
+    w.append(h('div', { class: 'poll-meta muted' }, plural(poll.total, 'vote'), poll.voted === null && state.me && !p.mine ? ' · tap to vote' : ''));
+  };
+  w._update = (d) => { poll = { ...poll, options: d.options, total: d.total }; p.poll = poll; paint(); };
+  w.addEventListener('click', (e) => e.stopPropagation());
+  paint();
+  return w;
+}
+
+// ===================== Ask Me Masked =====================
+function askBox(u) {
+  const ta = h('textarea', { rows: 2, maxlength: 300, placeholder: `Ask @${u.username} anything…`, 'aria-label': `Masked question for @${u.username}` });
+  const send = h('button', { type: 'submit', class: 'btn btn-brand', disabled: true }, icon('mask'), 'Send masked');
+  ta.addEventListener('input', () => { send.disabled = !ta.value.trim(); });
+  const form = h('form', { class: 'ask-box' },
+    h('div', { class: 'ask-head' }, icon('mask'), h('b', null, `Ask @${u.username} a masked question`)),
+    h('p', { class: 'muted' }, 'They’ll never see who asked. If they answer, it shows up in their Q&A.'), ta,
+    h('div', { class: 'ask-foot' }, h('span', { class: 'muted small-note' }, '300 characters'), send));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!requireLogin('ask questions')) return;
+    send.disabled = true;
+    try { await api(`/api/users/${encodeURIComponent(u.username)}/ask`, { method: 'POST', body: { body: ta.value } }); ta.value = ''; toast('Question sent, masked'); }
+    catch (x) { fail(x); send.disabled = false; }
+  });
+  return form;
+}
+function qaCard(q, { inbox = false, onDone } = {}) {
+  const card = h('article', { class: 'qa' + (inbox ? ' inbox' : '') });
+  card.append(h('div', { class: 'qa-q' }, h('span', { class: 'avatar anon', style: { width: '34px', height: '34px' } }, icon('mask')),
+    h('div', null, h('div', { class: 'qa-who' }, 'Masked question', q.asked_by_me ? h('span', { class: 'mine-pill' }, 'You asked') : null, h('span', { class: 'muted' }, ' · ' + ago(q.created_at))), h('p', null, rich(q.body)))));
+  if (q.answer) card.append(h('div', { class: 'qa-a' }, h('p', null, rich(q.answer)), h('span', { class: 'muted' }, 'Answered ' + agoPhrase(q.answered_at))));
+  if (inbox) {
+    const ta = h('textarea', { rows: 2, maxlength: 500, placeholder: 'Write your answer…', 'aria-label': 'Your answer' });
+    const ans = h('button', { type: 'submit', class: 'btn btn-brand', disabled: true }, 'Answer publicly');
+    ta.addEventListener('input', () => { ans.disabled = !ta.value.trim(); });
+    const del = h('button', { type: 'button', class: 'btn btn-outline' }, 'Delete');
+    const ban = h('button', { type: 'button', class: 'btn btn-outline danger-text' }, icon('ban'), 'Stop this sender');
+    const form = h('form', { class: 'qa-answer' }, ta, h('div', { class: 'qa-actions' }, ans, del, ban));
+    form.addEventListener('submit', async (e) => { e.preventDefault(); ans.disabled = true; try { await api(`/api/questions/${q.id}/answer`, { method: 'POST', body: { answer: ta.value } }); toast('Answered. It’s on your Q&A now.'); card.remove(); onDone?.(); } catch (x) { fail(x); ans.disabled = false; } });
+    del.addEventListener('click', async () => { try { await api('/api/questions/' + q.id, { method: 'DELETE' }); card.remove(); onDone?.(); toast('Question deleted'); } catch (x) { fail(x); } });
+    ban.addEventListener('click', async () => {
+      if (!(await confirmBox('Stop this sender?', 'Whoever sent this won’t be able to ask anyone questions or use Mask mode again. You still won’t find out who it was.', 'Stop them'))) return;
+      try { await api(`/api/questions/${q.id}/mask-ban`, { method: 'POST' }); card.remove(); onDone?.(); toast('Done. They can’t send masked questions any more.'); } catch (x) { fail(x); }
+    });
+    card.append(form);
+  }
+  return card;
+}
+async function viewQuestions(main) {
+  if (!state.me) return viewAuth(main, 'login');
+  main.append(colhead({ title: 'Questions', sub: 'Masked questions people sent you', back: true,
+    right: h('a', { class: 'btn btn-outline', href: `#/u/${state.me.username}/qa` }, 'Your Q&A') }));
+  if (!state.me.ask_open) main.append(h('div', { class: 'notice' }, 'You’ve turned off new questions. ', h('a', { class: 'link', href: '#/settings' }, 'Turn them back on in Settings.')));
+  const { items } = await api('/api/me/questions');
+  if (!items.length) { main.append(emptyState('No questions yet', 'Share your profile so people can ask you anything, masked.', h('button', { type: 'button', class: 'btn btn-brand btn-lg', onclick: () => copyLink(`/#/u/${state.me.username}`) }, 'Copy my profile link'), 'mask')); return; }
+  const list = h('div', { class: 'feed' });
+  const refresh = () => loadMe().then(() => { renderLeft(); renderTopbar(); });
+  for (const q of items) list.append(qaCard(q, { inbox: true, onDone: refresh }));
+  main.append(list);
+}
+
+// ===================== Rooftop live chat =====================
+async function viewRooftop(main) {
+  document.title = `Rooftop · ${SITE}`;
+  const data = await api('/api/rooftop');
+  const sub = h('span');
+  const tick = () => { const ms = data.wipes_at - Date.now(); const hh = Math.max(0, Math.floor(ms / 3600e3)), mm = Math.max(0, Math.floor((ms % 3600e3) / 60e3)); sub.textContent = `Live chat · wipes clean at sunrise in ${hh}h ${mm}m`; if (ms <= 0) render(); };
+  tick();
+  const timer = setInterval(tick, 30e3);
+  onLeave(() => clearInterval(timer));
+  const list = h('div', { class: 'roof-list', role: 'log', 'aria-live': 'polite', 'aria-label': 'Rooftop messages' });
+  const seen = new Set();
+  const add = (m, scroll = true) => {
+    if (seen.has(m.id)) return;
+    seen.add(m.id);
+    list.querySelector('.empty')?.remove();
+    const row = h('div', { class: 'roof-msg' + (m.anon ? ' masked' : '') + (m.mine ? ' mine' : ''), 'data-id': m.id },
+      m.anon ? avatar(m.author, 34) : h('a', { href: '#/u/' + m.author.username, 'aria-hidden': 'true', tabindex: '-1' }, avatar(m.author, 34)),
+      h('div', { class: 'roof-body' },
+        h('div', { class: 'roof-who' }, m.anon ? h('span', { class: 'anon-pill' }, icon('mask', 12), 'Masked') : h('a', { href: '#/u/' + m.author.username }, m.author.display_name), adminBadge(m.author), h('span', { class: 'muted' }, ' · ' + ago(m.created_at)), m.mine && m.anon ? h('span', { class: 'mine-pill' }, 'You') : null),
+        h('p', null, rich(m.body))),
+      m.can_delete ? h('button', { type: 'button', class: 'icon-btn roof-del', 'aria-label': 'Delete message', onclick: async () => { try { await api('/api/rooftop/' + m.id, { method: 'DELETE' }); row.remove(); } catch (x) { fail(x); } } }, icon('trash')) : null);
+    const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
+    list.append(row);
+    if (scroll && atBottom) list.scrollTop = list.scrollHeight;
+  };
+  if (!data.items.length) list.append(h('div', { class: 'empty' }, h('h2', null, 'The rooftop is quiet'), h('p', null, 'Say something. Everything here disappears at sunrise.')));
+  data.items.forEach((m) => add(m, false));
+  const onMsg = (e) => add(e.detail);
+  const onDel = (e) => { list.querySelector(`.roof-msg[data-id="${e.detail.id}"]`)?.remove(); };
+  window.addEventListener('asiaras:rooftop', onMsg);
+  window.addEventListener('asiaras:rooftop-del', onDel);
+  onLeave(() => { window.removeEventListener('asiaras:rooftop', onMsg); window.removeEventListener('asiaras:rooftop-del', onDel); });
+  let anon = false;
+  const ta = h('textarea', { rows: 1, maxlength: 300, placeholder: state.me ? 'Say something to the rooftop…' : 'Log in to join the rooftop chat', disabled: !state.me, 'aria-label': 'Rooftop message' });
+  const maskBtn = h('button', { type: 'button', class: 'anon-toggle', 'aria-pressed': 'false', 'aria-label': 'Mask mode: send without your name', title: 'Send without your name' }, h('span', { class: 'knob' }), icon('mask'), h('span', { class: 'lbl-short' }, 'Mask'));
+  if (!state.me || state.me.mask_banned) maskBtn.hidden = true;
+  maskBtn.addEventListener('click', () => { anon = !anon; maskBtn.setAttribute('aria-pressed', String(anon)); form.classList.toggle('masked', anon); ta.placeholder = anon ? 'Say it masked…' : 'Say something to the rooftop…'; ta.focus(); });
+  const send = h('button', { type: 'submit', class: 'icon-btn', 'aria-label': 'Send', disabled: true }, icon('send'));
+  ta.addEventListener('input', () => { send.disabled = !ta.value.trim(); ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; });
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!send.disabled) form.requestSubmit(); } });
+  const form = h('form', { class: 'chat-form roof-form' }, maskBtn, ta, send);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = ta.value; send.disabled = true;
+    try { const { message } = await api('/api/rooftop', { method: 'POST', body: { body, anon } }); add(message); list.scrollTop = list.scrollHeight; ta.value = ''; ta.style.height = 'auto'; }
+    catch (x) { fail(x); send.disabled = false; }
+    ta.focus();
+  });
+  main.append(h('div', { class: 'chat roof' },
+    colhead({ title: 'Rooftop', sub, back: false, right: state.me ? null : h('a', { class: 'btn btn-brand', href: '#/login' }, 'Log in') }),
+    list, form));
+  requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; });
+}
+
+// ===================== Profile extras: badges, streak, mood calendar =====================
+const BADGE_ICONS = { founding: 'star', owl: 'moon', lamplighter: 'lantern', star: 'sparkle', heart: 'heart', chatter: 'reply', qa: 'mask' };
+function profileExtras(u, mount) {
+  api(`/api/users/${encodeURIComponent(u.username)}/extras`).then((x) => {
+    const row = h('div', { class: 'badges', 'aria-label': 'Badges' });
+    if (x.streak >= 2) row.append(h('span', { class: 'badge-chip streak', title: 'Days in a row with a post' }, icon('flame', 15), `${x.streak}-day streak`));
+    for (const b of x.badges) row.append(h('span', { class: 'badge-chip', title: b.desc, tabindex: '0', 'aria-label': `${b.label}: ${b.desc}` }, icon(BADGE_ICONS[b.id] || 'star', 15), b.label));
+    if (row.children.length) mount.append(row);
+    mount.append(moodCalendar(x.calendar, u));
+  }).catch(() => {});
+}
+function moodCalendar(cal, u) {
+  const byDate = new Map(cal.map((c) => [c.date, c]));
+  const weeks = 26;
+  const today = new Date();
+  const start = new Date(today); start.setDate(start.getDate() - (weeks * 7 - 1) - today.getDay());
+  const grid = h('div', { class: 'cal-grid', role: 'img' });
+  const counts = {};
+  let active = 0;
+  for (let i = 0; i < weeks * 7 + today.getDay() + 1; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    if (d > today) break;
+    const key = d.toLocaleDateString('en-CA');
+    const c = byDate.get(key);
+    if (c) { active++; if (c.mood) counts[c.mood] = (counts[c.mood] || 0) + 1; }
+    const color = c ? (MOODS[c.mood]?.color || 'var(--muted)') : null;
+    grid.append(h('span', { class: 'cal-cell' + (c ? ' on' : ''), style: color ? { background: color, opacity: String(Math.min(1, 0.55 + c.n * 0.15)) } : null, title: `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${c ? `${plural(c.n, 'post')}${c.mood ? ', ' + MOODS[c.mood].label : ''}` : 'no posts'}` }));
+  }
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  grid.setAttribute('aria-label', `Mood calendar for the last 6 months: posted on ${plural(active, 'day')}. ${top.length ? 'Most common moods: ' + top.map(([k, n]) => `${MOODS[k].label} (${n} days)`).join(', ') + '.' : ''}`);
+  const legend = h('div', { class: 'cal-legend' }, top.map(([k]) => moodChip(k)), h('span', { class: 'muted' }, active ? `${plural(active, 'active day')} in 6 months` : 'No posts in the last 6 months'));
+  const det = h('details', { class: 'cal' }, h('summary', null, icon('calendar', 16), 'Mood calendar'), grid, legend);
+  if (u.is_me || active) det.open = active > 0;
+  return det;
+}
+
 // ---------- router ----------
 function parseRoute() {
   const raw = location.hash.replace(/^#/, '') || '/';
@@ -1736,17 +2004,18 @@ function parseRoute() {
   if (a === 'tag' && b) return { name: 'explore', params: new URLSearchParams({ q: '#' + b }) };
   if (a === 'notifications') return { name: 'notifications', tab: b };
   if (a === 'messages') return b ? { name: 'chat', user: b } : { name: 'messages' };
-  if (a === 'u' && b) return ['followers', 'following'].includes(c) ? { name: 'follows', user: b, list: c } : { name: 'profile', user: b, tab: ['replies', 'media', 'likes', 'masked'].includes(c) ? c : 'posts' };
+  if (a === 'u' && b) return ['followers', 'following'].includes(c) ? { name: 'follows', user: b, list: c } : { name: 'profile', user: b, tab: ['replies', 'media', 'likes', 'masked', 'qa'].includes(c) ? c : 'posts' };
   if (a === 'p' && b) return { name: 'post', id: b };
-  if (['bookmarks', 'settings', 'admin', 'login', 'signup', 'recover'].includes(a)) return { name: a };
+  if (['bookmarks', 'settings', 'admin', 'login', 'signup', 'recover', 'rooftop', 'questions'].includes(a)) return { name: a };
   return { name: 'notfound' };
 }
 
-const TITLES = { home: 'Home', explore: 'Discover', notifications: 'Alerts', messages: 'Inbox', bookmarks: 'Kept', settings: 'Settings', admin: 'Admin' };
+const TITLES = { home: 'Home', explore: 'Discover', notifications: 'Alerts', messages: 'Inbox', bookmarks: 'Kept', rooftop: 'Rooftop', questions: 'Questions', settings: 'Settings', admin: 'Admin' };
 let seq = 0;
 async function render() {
   const my = ++seq;
   state.softNav = null;
+  connectLive();
   for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } }
   closeMenu(false);
   state.route = parseRoute();
@@ -1773,6 +2042,8 @@ async function render() {
       case 'admin': await viewAdmin(view); break;
       case 'login': case 'signup': viewAuth(view, r.name); break;
       case 'recover': viewRecover(view); break;
+      case 'rooftop': await viewRooftop(view); break;
+      case 'questions': await viewQuestions(view); break;
       default: document.title = `Not found · ${SITE}`; view.append(colhead({ title: 'Not found', back: true }), emptyState('This page wandered off', 'The link may be broken, or the page was removed.', h('a', { class: 'btn btn-brand btn-lg', href: '#/' }, 'Go home')));
     }
   } catch (x) {

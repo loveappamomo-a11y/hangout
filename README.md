@@ -8,6 +8,10 @@ A free community social network with a "night market" look (plum night theme, cr
 - **Moods.** Tag any post as Glowing, Chill, Hyped, Soft, Blue, Fired up, Curious or Late-night.
 - **Glow, Pass, Keep.** Our own reactions: Glow (light up a post), Pass (share it with your followers) and Keep (save it privately).
 - **Mask mode.** Post or reply anonymously, with privacy enforced by the server and covered by automated tests.
+- **Ask Me Masked.** Anyone can send you an anonymous question; your answers appear in your profile's Q&A tab. You can switch it off, and stop abusive senders without learning who they are.
+- **Rooftop.** A live group chat above Night City that wipes itself clean at sunrise (6:00 in `ROOFTOP_TZ`, default America/Chicago), with Mask mode.
+- **Live updates.** Glows, passes, replies, polls, alerts, DMs (with "typing…") and Rooftop messages arrive instantly over a server-sent event stream.
+- **Polls** with 2–4 options, a six-month **mood calendar** on every profile, and **badges and streaks** (masked activity never counts).
 
 ## Features
 

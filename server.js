@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS users (
   bio TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT '',
   avatar TEXT, avatar_v INTEGER NOT NULL DEFAULT 0, banner TEXT, banner_v INTEGER NOT NULL DEFAULT 0,
   accent TEXT NOT NULL DEFAULT '#e11d48', pinned_post_id INTEGER,
-  is_admin INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, mask_banned INTEGER NOT NULL DEFAULT 0, show_online INTEGER NOT NULL DEFAULT 1, recovery_hash TEXT, failed_logins INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
+  is_admin INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, mask_banned INTEGER NOT NULL DEFAULT 0, show_online INTEGER NOT NULL DEFAULT 1, recovery_hash TEXT, ask_open INTEGER NOT NULL DEFAULT 1, failed_logins INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, remember INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
@@ -73,6 +73,16 @@ CREATE TABLE IF NOT EXISTS reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT, reporter_id INTEGER NOT NULL, post_id INTEGER NOT NULL, reason TEXT NOT NULL,
   created_at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS reports_once ON reports(reporter_id, post_id);
+CREATE TABLE IF NOT EXISTS questions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, to_user INTEGER NOT NULL, asker_tag TEXT, asker_owner TEXT, body TEXT NOT NULL,
+  answer TEXT, answered_at INTEGER, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS questions_to ON questions(to_user, id);
+CREATE TABLE IF NOT EXISTS rooftop (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, body TEXT NOT NULL, anon INTEGER NOT NULL DEFAULT 0,
+  anon_tag TEXT, anon_owner TEXT, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS rooftop_time ON rooftop(created_at);
+CREATE TABLE IF NOT EXISTS poll_options (post_id INTEGER NOT NULL, idx INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (post_id, idx));
+CREATE TABLE IF NOT EXISTS poll_votes (post_id INTEGER NOT NULL, user_id INTEGER NOT NULL, idx INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (post_id, user_id));
 CREATE TABLE IF NOT EXISTS admin_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER NOT NULL, admin_name TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, detail TEXT NOT NULL, created_at INTEGER NOT NULL)`;
 
@@ -295,6 +305,8 @@ async function hydrate(rows, me) {
     }
     out.push(v);
   }
+  await attachPolls(out);
+  await attachMyVotes(out, me);
   return out;
 }
 const validId = (id) => { const n = Number(id); if (!Number.isSafeInteger(n) || n <= 0) fail(404, 'That post doesn’t exist'); return n; };
@@ -312,6 +324,7 @@ async function notify(userId, actorId, type, postId = null, anon = false) {
   if (!anon && await get('SELECT 1 AS x FROM blocks WHERE blocker_id = ? AND blocked_id = ?', [userId, actorId])) return;
   if (['like', 'repost', 'follow'].includes(type) && await get('SELECT 1 AS x FROM notifications WHERE user_id = ? AND actor_id = ? AND type = ? AND post_id IS ?', [userId, actorId, type, postId])) return;
   await run('INSERT INTO notifications (user_id, actor_id, type, post_id, anon, created_at) VALUES (?, ?, ?, ?, ?, ?)', [userId, anon ? GHOST_ID : actorId, type, postId, anon ? 1 : 0, now()]);
+  emit(userId, 'alert', { type });
 }
 
 const likeEsc = (t) => t.replace(/[\\%_]/g, (c) => '\\' + c);
@@ -332,6 +345,8 @@ async function deletePosts(ids) {
       [`DELETE FROM notifications WHERE post_id IN (${m})`, chunk],
       [`UPDATE reports SET resolved = 1 WHERE post_id IN (${m})`, chunk],
       [`UPDATE users SET pinned_post_id = NULL WHERE pinned_post_id IN (${m})`, chunk],
+      [`DELETE FROM poll_options WHERE post_id IN (${m})`, chunk],
+      [`DELETE FROM poll_votes WHERE post_id IN (${m})`, chunk],
       [`DELETE FROM posts WHERE id IN (${m})`, chunk],
     ]);
   }
@@ -525,6 +540,10 @@ route('POST', '/api/me/delete', async ({ me, body, res }) => {
     ['DELETE FROM notifications WHERE user_id = ? OR (actor_id = ? AND anon = 0)', [me.id, me.id]],
     ['DELETE FROM messages WHERE sender_id = ? OR recipient_id = ?', [me.id, me.id]],
     ['DELETE FROM reports WHERE reporter_id = ?', [me.id]],
+    ['DELETE FROM questions WHERE to_user = ?', [me.id]],
+    [`UPDATE questions SET asker_tag = NULL, asker_owner = NULL WHERE asker_tag IN (${marks(DATA_KEYS)})`, anonTags(me.id)],
+    ['DELETE FROM rooftop WHERE user_id = ?', [me.id]],
+    ['DELETE FROM poll_votes WHERE user_id = ?', [me.id]],
     ['DELETE FROM sessions WHERE user_id = ?', [me.id]],
     ['DELETE FROM users WHERE id = ?', [me.id]],
   ]);
@@ -536,7 +555,8 @@ route('GET', '/api/me', async ({ me }) => {
   const c = await get(`SELECT (SELECT COUNT(*) FROM notifications n JOIN users u ON u.id = n.actor_id WHERE n.user_id = ? AND n.read = 0 AND (n.anon = 1 OR (u.banned = 0 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = n.user_id AND b.blocked_id = n.actor_id) OR (b.blocker_id = n.actor_id AND b.blocked_id = n.user_id))))) AS unread,
     (SELECT COUNT(*) FROM messages m JOIN users s ON s.id = m.sender_id WHERE m.recipient_id = ? AND m.read = 0 AND s.banned = 0
       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = m.recipient_id AND b.blocked_id = m.sender_id) OR (b.blocker_id = m.sender_id AND b.blocked_id = m.recipient_id))) AS unread_dm`, [me.id, me.id]);
-  return { user: { ...(await profileOf(me, me)), is_admin: !!me.is_admin, mask_banned: !!me.mask_banned, show_online: !!me.show_online, has_recovery: !!(await get('SELECT recovery_hash IS NOT NULL AS x FROM users WHERE id = ?', [me.id])).x, pinned_post_id: me.pinned_post_id, unread: c.unread, unread_dm: c.unread_dm } };
+  return { user: { ...(await profileOf(me, me)), is_admin: !!me.is_admin, mask_banned: !!me.mask_banned, show_online: !!me.show_online, has_recovery: !!(await get('SELECT recovery_hash IS NOT NULL AS x FROM users WHERE id = ?', [me.id])).x, pinned_post_id: me.pinned_post_id, unread: c.unread, unread_dm: c.unread_dm,
+    ask_open: !!(await get('SELECT ask_open FROM users WHERE id = ?', [me.id])).ask_open, questions: (await get('SELECT COUNT(*) AS n FROM questions WHERE to_user = ? AND answer IS NULL', [me.id])).n } };
 });
 route('PATCH', '/api/me', async ({ me, body }) => {
   needAuth(me);
@@ -550,6 +570,7 @@ route('PATCH', '/api/me', async ({ me, body }) => {
     if (w && !/^https?:\/\/[^\s]+\.[^\s]+$/.test(w)) fail(400, 'Website must start with http:// or https://');
     field('website', w);
   }
+  if (body.ask_open !== undefined) { if (typeof body.ask_open !== 'boolean') fail(400, 'ask_open must be true or false'); field('ask_open', body.ask_open ? 1 : 0); }
   if (body.show_online !== undefined) { if (typeof body.show_online !== 'boolean') fail(400, 'show_online must be true or false'); field('show_online', body.show_online ? 1 : 0); }
   if (body.accent !== undefined) { if (!/^#[0-9a-fA-F]{6}$/.test(body.accent)) fail(400, 'Bad colour'); field('accent', body.accent); }
   if (body.avatar !== undefined) { field('avatar', cleanImage(body.avatar, 300e3, 'Profile photo')); field('avatar_v', now()); }
@@ -609,15 +630,16 @@ route('GET', '/api/users/:name/posts', async ({ me, params, url }) => {
   if (tab === 'masked') return page(`p.anon = 1 AND p.anon_tag IN (${marks(DATA_KEYS)})`, anonTags(u.id), me, { cursor });
   return page(`p.user_id = ? AND ${where}${anonClause} AND u.banned = 0`, [u.id], me, { cursor });
 });
-route('GET', '/api/users/:name/:list', async ({ params, me }) => {
-  if (!['followers', 'following'].includes(params.list)) fail(404, 'Not found');
+const followList = async ({ params, me }) => {
   const u = await findUser(params.name);
   if (u.banned && !me?.is_admin) fail(404, 'This account is suspended');
   const sql = params.list === 'followers'
     ? `SELECT ${USER_COLS} FROM follows f JOIN users u ON u.id = f.follower_id WHERE f.followee_id = ? AND u.banned = 0 ORDER BY f.created_at DESC LIMIT 300`
     : `SELECT ${USER_COLS} FROM follows f JOIN users u ON u.id = f.followee_id WHERE f.follower_id = ? AND u.banned = 0 ORDER BY f.created_at DESC LIMIT 300`;
   return { user: card(u), items: (await all(sql, [u.id])).map(card) };
-});
+};
+route('GET', '/api/users/:name/followers', (c) => followList({ ...c, params: { ...c.params, list: 'followers' } }));
+route('GET', '/api/users/:name/following', (c) => followList({ ...c, params: { ...c.params, list: 'following' } }));
 route('POST', '/api/users/:name/follow', async ({ me, params, body }) => {
   needAuth(me);
   const u = await findUser(params.name);
@@ -728,7 +750,9 @@ route('POST', '/api/posts', async ({ me, body }) => {
   const alt = image ? cleanText(body.image_alt, 1000, 'Image description') : '';
   const anon = body.anon === true;
   const mood = typeof body.mood === 'string' && MOODS.includes(body.mood) ? body.mood : '';
+  const poll = cleanPoll(body.poll);
   if (!text && !image) fail(400, 'Write something or add a photo');
+  if (poll && !text) fail(400, 'Add a question for your poll');
   if (anon) {
     const mb = await get('SELECT mask_banned FROM users WHERE id = ?', [me.id]);
     if (mb?.mask_banned) fail(403, 'Mask mode isn’t available on your account. You can still post with your name.');
@@ -743,7 +767,9 @@ route('POST', '/api/posts', async ({ me, body }) => {
   }
   const r = await run('INSERT INTO posts (user_id, body, image, image_alt, reply_to, repost_of, anon, anon_tag, anon_owner, mood, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [anon ? GHOST_ID : me.id, text, image, alt, replyTo?.id ?? null, quoteOf?.id ?? null, anon ? 1 : 0, anon ? anonTag(me.id) : null, anon ? seal(me.id) : null, mood, now()]);
-  if (replyTo) await notify(ownerId(replyTo), me.id, 'reply', r.id, anon);
+  if (poll) await batch(poll.map((t, i) => ['INSERT INTO poll_options (post_id, idx, text) VALUES (?, ?, ?)', [r.id, i, t]]));
+  if (replyTo) { await notify(ownerId(replyTo), me.id, 'reply', r.id, anon); broadcast('counts', await postCounts(replyTo.id)); }
+  else broadcast('post', { id: r.id });
   if (quoteOf) await notify(ownerId(quoteOf), me.id, 'quote', r.id, anon);
   for (const name of extractMentions(text)) {
     const u = await get('SELECT id FROM users WHERE username = ?', [name]);
@@ -799,6 +825,7 @@ route('POST', '/api/posts/:id/like', async ({ me, params, body }) => {
   if (!on && had) await run('DELETE FROM likes WHERE user_id = ? AND post_id = ?', [me.id, p.id]);
   if (on && !had) { await run('INSERT OR IGNORE INTO likes (user_id, post_id, created_at) VALUES (?, ?, ?)', [me.id, p.id, now()]); await notify(ownerId(p), me.id, 'like', p.id); }
   const n = await get('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?', [p.id]);
+  broadcast('counts', await postCounts(p.id));
   return { liked: on, likes: n.n };
 });
 route('POST', '/api/posts/:id/repost', async ({ me, params, body }) => {
@@ -811,6 +838,7 @@ route('POST', '/api/posts/:id/repost', async ({ me, params, body }) => {
   if (!on && mine) await deletePosts([mine.id]);
   if (on && !mine) { await run("INSERT INTO posts (user_id, body, repost_of, created_at) VALUES (?, '', ?, ?)", [me.id, p.id, now()]); await notify(ownerId(p), me.id, 'repost', p.id); }
   const n = await get('SELECT COUNT(*) AS n FROM posts WHERE repost_of = ?', [p.id]);
+  broadcast('counts', await postCounts(p.id));
   return { reposted: on, reposts: n.n };
 });
 route('POST', '/api/posts/:id/bookmark', async ({ me, params, body }) => {
@@ -891,7 +919,17 @@ route('POST', '/api/dm/:name', async ({ me, params, body }) => {
   const text = cleanText(body.body, 1000, 'Message');
   if (!text) fail(400, 'Message can’t be empty');
   const r = await run('INSERT INTO messages (sender_id, recipient_id, body, created_at) VALUES (?, ?, ?, ?)', [me.id, u.id, seal(text), now()]);
-  return { message: { id: r.id, body: text, created_at: now(), mine: true } };
+  const msg = { id: r.id, body: text, created_at: now() };
+  emit(u.id, 'dm', { with: me.username, message: { ...msg, mine: false } });
+  emit(me.id, 'dm', { with: u.username, message: { ...msg, mine: true } });
+  return { message: { ...msg, mine: true } };
+});
+route('POST', '/api/dm/:name/typing', async ({ me, params }) => {
+  needAuth(me);
+  rateLimit('typing:' + me.id, 30, 60e3);
+  const u = await findUser(params.name);
+  if (!(await blockedEither(me.id, u.id))) emit(u.id, 'typing', { from: me.username });
+  return { ok: true };
 });
 
 // admin
@@ -962,6 +1000,230 @@ route('POST', '/api/admin/posts/:id/mask-ban', async ({ me, params }) => {
 
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { fail(404, 'Not found'); } };
 
+// ===================== Live events (Server-Sent Events) =====================
+// One open stream per browser tab. Events: alert, dm, typing, counts, post, rooftop, rooftop-del, question.
+const streams = new Map(); // userId (0 = guest) -> Set<res>
+function emit(userId, event, data) {
+  for (const res of streams.get(userId) || []) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+function broadcast(event, data, filter) {
+  for (const [uid, set] of streams) if (!filter || filter(uid)) for (const res of set) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+async function postCounts(id) {
+  const c = await get(`SELECT (SELECT COUNT(*) FROM likes WHERE post_id = ?) AS likes, (SELECT COUNT(*) FROM posts WHERE repost_of = ?) AS reposts,
+    (SELECT COUNT(*) FROM posts WHERE reply_to = ?) AS replies`, [id, id, id]);
+  return { id, ...c };
+}
+async function openStream(req, res) {
+  const sid = parseCookies(req).sid;
+  const me = sid ? await get('SELECT u.id, u.banned FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND COALESCE(s.expires_at, s.created_at + ?) > ?', [tokenHash(sid), SESSION_TTL, now()]) : null;
+  const uid = me && !me.banned ? me.id : 0;
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.write('retry: 5000\n\n');
+  if (!streams.has(uid)) streams.set(uid, new Set());
+  streams.get(uid).add(res);
+  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  req.on('close', () => { clearInterval(ping); streams.get(uid)?.delete(res); if (!streams.get(uid)?.size) streams.delete(uid); });
+}
+
+// ===================== Ask Me Masked =====================
+// Anonymous questions to a person. The asker is stored only as an encrypted link + keyed fingerprint (like masked posts).
+const questionView = (q) => ({ id: q.id, body: q.body, answer: q.answer || null, created_at: q.created_at, answered_at: q.answered_at || null });
+route('POST', '/api/users/:name/ask', async ({ me, params, body }) => {
+  needAuth(me);
+  rateLimit('ask:' + me.id, 10, 600e3);
+  const u = await findUser(params.name);
+  if (u.id === me.id) fail(400, 'You can’t ask yourself a question');
+  if (u.banned) fail(404, 'This account is suspended');
+  const target = await get('SELECT ask_open FROM users WHERE id = ?', [u.id]);
+  if (!target.ask_open) fail(403, `@${u.username} isn’t taking questions right now`);
+  if (me.mask_banned) fail(403, 'Mask mode isn’t available on your account, so you can’t ask anonymously.');
+  if (await blockedEither(me.id, u.id)) fail(403, 'You can’t send questions to this account');
+  const text = cleanText(body.body, 300, 'Question');
+  if (!text) fail(400, 'Write a question first');
+  const r = await run('INSERT INTO questions (to_user, asker_tag, asker_owner, body, created_at) VALUES (?, ?, ?, ?, ?)', [u.id, anonTag(me.id), seal(me.id), text, now()]);
+  await notify(u.id, me.id, 'question', null, true);
+  emit(u.id, 'question', { id: r.id });
+  return { ok: true };
+});
+route('GET', '/api/me/questions', async ({ me }) => {
+  needAuth(me);
+  const rows = await all('SELECT * FROM questions WHERE to_user = ? AND answer IS NULL ORDER BY id DESC LIMIT 100', [me.id]);
+  return { items: rows.map(questionView) };
+});
+route('GET', '/api/users/:name/questions', async ({ me, params, url }) => {
+  const u = await findUser(params.name);
+  if ((u.banned && !me?.is_admin) || (me && !me.is_admin && me.id !== u.id && await blockedEither(me.id, u.id))) return { items: [], next: null };
+  const cursor = cursorOf(url);
+  const rows = await all('SELECT * FROM questions WHERE to_user = ? AND answer IS NOT NULL AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT 21', [u.id, cursor, cursor]);
+  return { items: rows.slice(0, 20).map((q) => ({ ...questionView(q), asked_by_me: !!me && anonTags(me.id).includes(q.asker_tag), mine: !!me && me.id === u.id })), next: rows.length > 20 ? rows[19].id : null };
+});
+route('POST', '/api/questions/:id/answer', async ({ me, params, body }) => {
+  needAuth(me);
+  const q = await get('SELECT * FROM questions WHERE id = ?', [validId(params.id)]);
+  if (!q || q.to_user !== me.id) fail(404, 'Question not found');
+  const answer = cleanText(body.answer, 500, 'Answer');
+  if (!answer) fail(400, 'Write an answer first');
+  await run('UPDATE questions SET answer = ?, answered_at = ? WHERE id = ?', [answer, now(), q.id]);
+  await notify(Number(unseal(q.asker_owner)) || null, me.id, 'answer', null, false);
+  return { question: questionView({ ...q, answer, answered_at: now() }) };
+});
+route('DELETE', '/api/questions/:id', async ({ me, params }) => {
+  needAuth(me);
+  const q = await get('SELECT id, to_user FROM questions WHERE id = ?', [validId(params.id)]);
+  if (!q || (q.to_user !== me.id && !me.is_admin)) fail(404, 'Question not found');
+  await run('DELETE FROM questions WHERE id = ?', [q.id]);
+  return { ok: true };
+});
+route('POST', '/api/questions/:id/mask-ban', async ({ me, params }) => {
+  // Lets you stop whoever sent an abusive question from asking anyone anything again, without revealing them.
+  needAuth(me);
+  const q = await get('SELECT id, to_user, asker_owner FROM questions WHERE id = ?', [validId(params.id)]);
+  if (!q || (q.to_user !== me.id && !me.is_admin)) fail(404, 'Question not found');
+  const asker = Number(unseal(q.asker_owner)) || null;
+  if (asker) await run('UPDATE users SET mask_banned = 1 WHERE id = ?', [asker]);
+  await run('DELETE FROM questions WHERE id = ?', [q.id]);
+  if (me.is_admin) await audit(me, 'mask_ban', `Turned off Mask mode for the sender of question #${q.id}`);
+  return { ok: true };
+});
+
+// ===================== Rooftop live chat =====================
+// A group chat that wipes itself every day at sunrise (6:00 in ROOFTOP_TZ).
+const ROOF_TZ = process.env.ROOFTOP_TZ || 'America/Chicago';
+const localHour = (t) => Number(new Intl.DateTimeFormat('en-US', { timeZone: ROOF_TZ, hour: '2-digit', hourCycle: 'h23' }).format(new Date(t)));
+function lastSunrise(t = now()) {
+  const hour = Math.floor(t / 3600e3) * 3600e3;
+  for (let k = 0; k <= 26; k++) { const ts = hour - k * 3600e3; if (localHour(ts) === 6) return ts; }
+  return t - 864e5;
+}
+const nextSunrise = (t = now()) => { const last = lastSunrise(t); for (let k = 20; k <= 28; k++) { const ts = last + k * 3600e3; if (localHour(ts) === 6) return ts; } return last + 864e5; };
+async function wipeRooftop() { await run('DELETE FROM rooftop WHERE created_at < ?', [lastSunrise()]); }
+const roofView = (m, me) => ({
+  id: m.id, body: m.body, created_at: m.created_at, anon: !!m.anon,
+  author: m.anon ? ANON : { username: m.username, display_name: m.display_name, avatar: avatarUrl(m), accent: m.accent, admin: !!m.is_admin },
+  mine: isOwner({ anon: m.anon, anon_tag: m.anon_tag, user_id: m.user_id }, me),
+  can_delete: !!me && (isOwner({ anon: m.anon, anon_tag: m.anon_tag, user_id: m.user_id }, me) || !!me.is_admin),
+});
+const ROOF_SELECT = `SELECT r.id, r.user_id, r.body, r.anon, r.anon_tag, r.created_at, u.username, u.display_name, u.accent, u.avatar_v, u.avatar IS NOT NULL AS has_avatar, u.is_admin
+  FROM rooftop r JOIN users u ON u.id = r.user_id`;
+route('GET', '/api/rooftop', async ({ me }) => {
+  await wipeRooftop();
+  const rows = await all(`${ROOF_SELECT} WHERE ${VISIBLE.replace(/\bp\./g, 'r.')} ORDER BY r.id DESC LIMIT 200`, [me?.id ?? 0]);
+  return { items: rows.reverse().map((m) => roofView(m, me)), wipes_at: nextSunrise(), since: lastSunrise() };
+});
+route('POST', '/api/rooftop', async ({ me, body }) => {
+  needAuth(me);
+  rateLimit('roof:' + me.id, 20, 60e3);
+  const text = cleanText(body.body, 300, 'Message');
+  if (!text) fail(400, 'Message can’t be empty');
+  const anon = body.anon === true;
+  if (anon && me.mask_banned) fail(403, 'Mask mode isn’t available on your account.');
+  await wipeRooftop();
+  const r = await run('INSERT INTO rooftop (user_id, body, anon, anon_tag, anon_owner, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [anon ? GHOST_ID : me.id, text, anon ? 1 : 0, anon ? anonTag(me.id) : null, anon ? seal(me.id) : null, now()]);
+  const row = await get(`${ROOF_SELECT} WHERE r.id = ?`, [r.id]);
+  const pub = roofView(row, null);
+  // Named messages aren't sent to people who blocked (or were blocked by) the author.
+  const blocked = anon ? new Set() : new Set((await all('SELECT blocker_id, blocked_id FROM blocks WHERE blocker_id = ? OR blocked_id = ?', [me.id, me.id])).map((b) => (b.blocker_id === me.id ? b.blocked_id : b.blocker_id)));
+  broadcast('rooftop', pub, (uid) => !blocked.has(uid));
+  return { message: roofView(row, me) };
+});
+route('DELETE', '/api/rooftop/:id', async ({ me, params }) => {
+  needAuth(me);
+  const m = await get('SELECT id, user_id, anon, anon_tag FROM rooftop WHERE id = ?', [validId(params.id)]);
+  if (!m || (!isOwner(m, me) && !me.is_admin)) fail(404, 'Message not found');
+  await run('DELETE FROM rooftop WHERE id = ?', [m.id]);
+  broadcast('rooftop-del', { id: m.id });
+  return { ok: true };
+});
+
+// ===================== Polls =====================
+async function attachPolls(views) {
+  const list = [];
+  for (const v of views) { list.push(v); if (v.original) list.push(v.original); }
+  const ids = [...new Set(list.map((v) => v.id))];
+  if (!ids.length) return views;
+  const opts = await all(`SELECT post_id, idx, text, (SELECT COUNT(*) FROM poll_votes pv WHERE pv.post_id = o.post_id AND pv.idx = o.idx) AS votes
+    FROM poll_options o WHERE post_id IN (${marks(ids)}) ORDER BY post_id, idx`, ids);
+  if (!opts.length) return views;
+  const byPost = new Map();
+  for (const o of opts) { if (!byPost.has(o.post_id)) byPost.set(o.post_id, []); byPost.get(o.post_id).push({ text: o.text, votes: o.votes }); }
+  for (const v of list) if (byPost.has(v.id)) v.poll = { options: byPost.get(v.id), total: byPost.get(v.id).reduce((a, o) => a + o.votes, 0), voted: null };
+  return views;
+}
+async function attachMyVotes(views, me) {
+  if (!me) return views;
+  const list = [];
+  for (const v of views) { if (v.poll) list.push(v); if (v.original?.poll) list.push(v.original); }
+  if (!list.length) return views;
+  const ids = list.map((v) => v.id);
+  const mine = new Map((await all(`SELECT post_id, idx FROM poll_votes WHERE user_id = ? AND post_id IN (${marks(ids)})`, [me.id, ...ids])).map((r) => [r.post_id, r.idx]));
+  for (const v of list) v.poll.voted = mine.has(v.id) ? mine.get(v.id) : null;
+  return views;
+}
+function cleanPoll(p) {
+  if (p == null) return null;
+  if (!Array.isArray(p)) fail(400, 'Poll options must be a list');
+  const opts = p.map((o, i) => cleanText(o, 40, `Poll option ${i + 1}`)).filter(Boolean);
+  if (opts.length < 2 || opts.length > 4) fail(400, 'A poll needs 2 to 4 options');
+  if (new Set(opts.map((o) => o.toLowerCase())).size !== opts.length) fail(400, 'Poll options must be different');
+  return opts;
+}
+route('POST', '/api/posts/:id/vote', async ({ me, params, body }) => {
+  needAuth(me);
+  const p = await rawPost(params.id);
+  await guardInteract(me, p);
+  const n = (await get('SELECT COUNT(*) AS n FROM poll_options WHERE post_id = ?', [p.id])).n;
+  const idx = Number(body.idx);
+  if (!n) fail(400, 'This post has no poll');
+  if (!Number.isInteger(idx) || idx < 0 || idx >= n) fail(400, 'Pick one of the options');
+  await run('INSERT OR IGNORE INTO poll_votes (post_id, user_id, idx, created_at) VALUES (?, ?, ?, ?)', [p.id, me.id, idx, now()]);
+  const [v] = await attachMyVotes(await attachPolls([{ id: p.id }]), me);
+  broadcast('poll', { id: p.id, options: v.poll.options, total: v.poll.total });
+  return { poll: v.poll };
+});
+
+// ===================== Mood calendar + badges =====================
+const localDay = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: ROOF_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
+route('GET', '/api/users/:name/extras', async ({ me, params }) => {
+  const u = await findUser(params.name);
+  if (u.banned && !me?.is_admin) fail(404, 'This account is suspended');
+  // Only named posts count. Masked activity never appears here, or it could reveal who wrote masked posts.
+  const since = now() - 182 * 864e5;
+  const posts = await all('SELECT id, mood, created_at, reply_to FROM posts WHERE user_id = ? AND anon = 0 AND created_at > ? AND NOT (repost_of IS NOT NULL AND body = \'\' AND image IS NULL)', [u.id, since]);
+  const days = new Map();
+  for (const p of posts) {
+    const d = localDay(p.created_at);
+    if (!days.has(d)) days.set(d, { n: 0, moods: {} });
+    const e = days.get(d); e.n++; if (p.mood) e.moods[p.mood] = (e.moods[p.mood] || 0) + 1;
+  }
+  const calendar = [...days].map(([date, e]) => ({ date, n: e.n, mood: Object.entries(e.moods).sort((a, b) => b[1] - a[1])[0]?.[0] || '' }));
+  // streak: consecutive local days with a named post, ending today or yesterday
+  let streak = 0;
+  for (let k = 0; k < 365; k++) { const d = localDay(now() - k * 864e5); if (days.has(d)) streak++; else if (k > 0 || streak > 0) break; }
+  const stats = await get(`SELECT
+    (SELECT COUNT(*) FROM likes WHERE user_id = ?) AS gave,
+    (SELECT COUNT(*) FROM likes l JOIN posts p ON p.id = l.post_id WHERE p.user_id = ? AND p.anon = 0) AS got,
+    (SELECT COUNT(*) FROM posts WHERE user_id = ? AND anon = 0 AND reply_to IS NOT NULL) AS replies,
+    (SELECT COUNT(*) FROM users WHERE id <= ? AND username != ?) AS member_no,
+    (SELECT COUNT(*) FROM questions WHERE to_user = ? AND answer IS NOT NULL) AS answered`, [u.id, u.id, u.id, u.id, GHOST_NAME, u.id, u.id]);
+  const owlPosts = posts.filter((p) => localHour(p.created_at) < 5).length;
+  const recent = await all('SELECT user_id, anon, created_at FROM posts WHERE created_at > ? ORDER BY id ASC', [now() - 90 * 864e5]);
+  const firstOfDay = new Map();
+  for (const p of recent) { const d = localDay(p.created_at); if (!firstOfDay.has(d)) firstOfDay.set(d, p); }
+  const lamplighter = [...firstOfDay.values()].some((p) => !p.anon && p.user_id === u.id);
+  const badges = [
+    stats.member_no <= 100 && { id: 'founding', label: 'Founding Member', desc: `One of the first 100 people on Asiaras (#${stats.member_no})` },
+    owlPosts >= 3 && { id: 'owl', label: 'Night Owl', desc: 'Posted after midnight at least 3 times' },
+    lamplighter && { id: 'lamplighter', label: 'Lamplighter', desc: 'Lit the first window of the day' },
+    stats.got >= 50 && { id: 'star', label: 'Glowing Star', desc: 'Received 50+ glows' },
+    stats.gave >= 50 && { id: 'heart', label: 'Warm Heart', desc: 'Gave 50+ glows' },
+    stats.replies >= 30 && { id: 'chatter', label: 'Chatterbox', desc: 'Wrote 30+ replies' },
+    stats.answered >= 10 && { id: 'qa', label: 'Question Master', desc: 'Answered 10+ questions' },
+  ].filter(Boolean);
+  return { calendar, streak, badges, ask_open: !!(await get('SELECT ask_open FROM users WHERE id = ?', [u.id])).ask_open };
+});
+
 // ---------- images ----------
 async function serveImage(res, sql, args) {
   const row = await get(sql, args);
@@ -1011,6 +1273,7 @@ const server = http.createServer(async (req, res) => {
     }
   } catch (e) { console.error(e); res.writeHead(500); return res.end(); }
   if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url.pathname);
+  if (url.pathname === '/api/stream' && req.method === 'GET') { try { return await openStream(req, res); } catch (e) { console.error(e); res.writeHead(500); return res.end(); } }
 
   const send = (status, data) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -1043,7 +1306,7 @@ const server = http.createServer(async (req, res) => {
 
 await db.batch(SCHEMA.split(';').map((s) => s.trim()).filter(Boolean), 'write');
 // Migrations for databases created by older versions.
-for (const sql of ['ALTER TABLE posts ADD COLUMN anon_tag TEXT', 'ALTER TABLE posts ADD COLUMN anon_owner TEXT', 'ALTER TABLE users ADD COLUMN failed_logins INTEGER NOT NULL DEFAULT 0', 'ALTER TABLE users ADD COLUMN locked_until INTEGER NOT NULL DEFAULT 0', 'CREATE INDEX IF NOT EXISTS posts_anon_tag ON posts(anon_tag)', 'ALTER TABLE users ADD COLUMN recovery_hash TEXT', 'ALTER TABLE sessions ADD COLUMN expires_at INTEGER', 'ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1']) {
+for (const sql of ['ALTER TABLE users ADD COLUMN ask_open INTEGER NOT NULL DEFAULT 1', 'ALTER TABLE posts ADD COLUMN anon_tag TEXT', 'ALTER TABLE posts ADD COLUMN anon_owner TEXT', 'ALTER TABLE users ADD COLUMN failed_logins INTEGER NOT NULL DEFAULT 0', 'ALTER TABLE users ADD COLUMN locked_until INTEGER NOT NULL DEFAULT 0', 'CREATE INDEX IF NOT EXISTS posts_anon_tag ON posts(anon_tag)', 'ALTER TABLE users ADD COLUMN recovery_hash TEXT', 'ALTER TABLE sessions ADD COLUMN expires_at INTEGER', 'ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1']) {
   try { await db.execute(sql); } catch (e) { if (!/duplicate column/i.test(String(e.message))) throw e; }
 }
 await run(`INSERT OR IGNORE INTO users (username, pw_hash, pw_salt, display_name, banned, show_online, created_at) VALUES (?, ?, ?, 'Masked', 1, 0, ?)`,

@@ -229,6 +229,69 @@ test('a stolen copy of the database cannot read DMs or unmask masked posts', asy
   assert.ok(thread.text.includes('TOPSECRET42'), 'the recipient can still read the DM');
 });
 
+test('Ask Me Masked never reveals who asked, even in the database', async () => {
+  const asker = await signup('curious_cat');
+  const target = await signup('answerer');
+  assert.equal((await asker.post('/api/users/answerer/ask', { body: 'What is your favourite song?' })).status, 200);
+  const inbox = await target.get('/api/me/questions');
+  assert.equal(inbox.data.items.length, 1);
+  assert.ok(!leaks(inbox.text, 'curious_cat'), 'inbox must not reveal the asker');
+  const alerts = await target.get('/api/notifications');
+  assert.ok(!leaks(alerts.text, 'curious_cat'), 'alerts must not reveal the asker');
+  const qid = inbox.data.items[0].id;
+  assert.equal((await target.post(`/api/questions/${qid}/answer`, { answer: 'Anything by the night market band' })).status, 200);
+  const pub = await new Client().get('/api/users/answerer/questions');
+  assert.equal(pub.data.items.length, 1);
+  assert.ok(!leaks(pub.text, 'curious_cat'));
+  const mine = await asker.get('/api/users/answerer/questions');
+  assert.equal(mine.data.items[0].asked_by_me, true, 'the asker can see it was their question');
+  assert.ok((await asker.get('/api/notifications')).text.includes('answer'), 'the asker is told when it is answered');
+  const db = createClient({ url: pathToFileURL(path.join(dir, 'test.db')).href });
+  const askerId = (await db.execute({ sql: 'SELECT id FROM users WHERE username = ?', args: ['curious_cat'] })).rows[0].id;
+  const row = (await db.execute('SELECT * FROM questions')).rows[0];
+  assert.ok(String(row.asker_owner).startsWith('v1:') && !Object.values(row).some((v) => Number(v) === Number(askerId)), 'the asker is only stored encrypted');
+  db.close();
+
+  await target.call('PATCH', '/api/me', { ask_open: false });
+  assert.equal((await asker.post('/api/users/answerer/ask', { body: 'again?' })).status, 403, 'people can turn questions off');
+});
+
+test('Rooftop: masked messages stay masked, and old messages are wiped', async () => {
+  const c = users.reader;
+  const named = await c.post('/api/rooftop', { body: 'hello rooftop' });
+  assert.equal(named.status, 200);
+  const masked = await c.post('/api/rooftop', { body: 'secret rooftop thought', anon: true });
+  assert.equal(masked.data.message.mine, true);
+  const seen = await new Client().get('/api/rooftop');
+  const m = seen.data.items.find((x) => x.body === 'secret rooftop thought');
+  assert.ok(m && m.anon && m.author.username === null);
+  assert.ok(seen.data.wipes_at > Date.now(), 'tells people when it wipes');
+  const db = createClient({ url: pathToFileURL(path.join(dir, 'test.db')).href });
+  await db.execute({ sql: 'UPDATE rooftop SET created_at = ? WHERE body = ?', args: [Date.now() - 2 * 864e5, 'hello rooftop'] });
+  db.close();
+  const after = await new Client().get('/api/rooftop');
+  assert.ok(!after.text.includes('hello rooftop'), 'messages from before sunrise are wiped');
+});
+
+test('polls: one vote per person, results add up', async () => {
+  const p = (await users.reader.post('/api/posts', { body: 'Tea or coffee?', poll: ['Tea', 'Coffee'] })).data.post;
+  assert.equal(p.poll.options.length, 2);
+  assert.equal((await users.blocker.post(`/api/posts/${p.id}/vote`, { idx: 1 })).data.poll.total, 1);
+  assert.equal((await users.blocker.post(`/api/posts/${p.id}/vote`, { idx: 0 })).data.poll.voted, 1, 'second vote is ignored');
+  assert.equal((await users.blocker.post(`/api/posts/${p.id}/vote`, { idx: 9 })).status, 400);
+  assert.equal((await users.reader.post('/api/posts', { body: 'bad', poll: ['only one'] })).status, 400);
+});
+
+test('mood calendar and badges never count masked posts', async () => {
+  const c = users.blocker;
+  const total = async () => (await new Client().get('/api/users/blocker/extras')).data.calendar.reduce((n, d) => n + d.n, 0);
+  const before = await total();
+  await c.post('/api/posts', { body: 'masked and blue', mood: 'blue', anon: true });
+  assert.equal(await total(), before, 'a masked post must not change the calendar');
+  await c.post('/api/posts', { body: 'named and chill', mood: 'chill' });
+  assert.equal(await total(), before + 1, 'a named post does');
+});
+
 test('bad input returns clean errors, never 500', async () => {
   const guest = new Client();
   for (const url of ['/api/posts/abc', '/api/posts/-1', '/api/users/%E0%A4%A', '/api/posts/%E0%A4%A']) {
